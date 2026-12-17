@@ -364,12 +364,12 @@ test('a partial V5 stream never uploads a preview or repeats a paid generation',
 
 test('configured image gateway handles both generation formats and quota without following redirects',async t=>{
  const base='https://nai.tiaoshu.de',env={NOVELAI_API_BASE_URL:base+'/',NOVELAI_API_KEY:'test-secret'};
- for(const [params,path] of [[{},'/ai/generate-image'],[{model:'nai-diffusion-5-full'},'/ai/generate-image-stream']]){
+ for(const params of [{},{model:'nai-diffusion-5-full'}]){
   const f=fixture(async url=>url.startsWith(base)?new Response(null,{status:302,headers:{Location:'https://example.org'}}):Response.json({id:'9'}));
   Object.assign(f.host.env,env);
   await f.request('1','10',{params});await f.service.alarm();
   const requests=f.calls.filter(c=>c.o.headers.Authorization==='Bearer test-secret');
-  assert.deepEqual(requests.map(c=>c.url),[base+path]);
+  assert.deepEqual(requests.map(c=>c.url),[base+'/ai/generate-image?raw=1&format=image&compress=off']);
   assert.equal(requests[0].o.redirect,'manual');
  }
  const quota=t.mock.method(globalThis,'fetch',async()=>Response.json({usage:{percent:42}}));
@@ -398,5 +398,41 @@ test('a direct drawing request may cite the full sentence or its quoted theme, n
  assert.deepEqual(parse('画一张“无人知我，28步”的海报，CFG 6','无人知我').parameters,{scale:6});
  for(const text of ['朋友说“画一个无人知我”','“画一个无人知我”','如果我说“画一个无人知我”呢？','画一张“无人知我”是示例','画一张“无人知我”，算了','画一张夜景\n> 无人知我','画一张夜景，`无人知我`','画一张夜景，“别的主题”']){
   assert.equal(parse(text,'无人知我'),null,text);
+ }
+});
+
+test('gateway returns a raw image for one request and a sorted ZIP for a V5 batch',async()=>{
+ const {zipSync}=await import('fflate/browser');
+ const png=n=>Uint8Array.of(137,80,78,71,13,10,26,10,n);
+ const base='https://nai.tiaoshu.de';
+ for(const count of [1,2]){
+  const data=count===1?png(0):zipSync({'image_1.png':png(1),'image_0.png':[png(0),{level:0}],'notes.txt':Uint8Array.of(1)});
+  const f=fixture(async url=>url.startsWith(base)?new Response(data,{headers:{'Content-Type':'application/octet-stream'}}):Response.json({id:'9'}));
+  f.host.env.NOVELAI_API_BASE_URL=base;
+  const model=count===1?'nai-diffusion-4-5-full':'nai-diffusion-5-curated';
+  await f.request('1','10',{params:{model,n_samples:count}});await f.service.alarm();
+  assert.equal(f.calls.length,2);
+  const [{url,o},upload]=f.calls;
+  assert.equal(url,base+'/ai/generate-image?'+(count===1?'raw=1&format=image&':'')+'compress=off');
+  assert.equal(o.headers['X-No-Compress'],'1');assert.equal(JSON.parse(o.body).model,model);
+  assert.equal(JSON.parse(o.body).parameters.stream,undefined);
+  assert.equal(f.map.get('novelaiState').recent[0].status,'sent');
+  for(let i=0;i<count;i++){
+   const file=upload.o.body.get(`files[${i}]`);
+   assert.equal(file.type,'image/png');assert.deepEqual(new Uint8Array(await file.arrayBuffer()),png(i));
+  }
+ }
+});
+
+test('invalid gateway results never trigger another generation or a partial upload',async()=>{
+ const {zipSync}=await import('fflate/browser');
+ const png=Uint8Array.of(137,80,78,71,13,10,26,10);
+ for(const body of [zipSync({'only.png':png}),zipSync({'1.png':png,'2.png':Uint8Array.of(0)}),Uint8Array.of(80,75,3,4),'<html>error</html>']){
+  const f=fixture(async url=>url.startsWith('https://nai.tiaoshu.de/')?new Response(body):Response.json({id:'9'}));
+  f.host.env.NOVELAI_API_BASE_URL='https://nai.tiaoshu.de';
+  await f.request('1','10',{params:{n_samples:2}});await f.service.alarm();f.advance(200000);await f.service.alarm();
+  assert.equal(f.calls.filter(c=>c.url.startsWith('https://nai.tiaoshu.de/')).length,1);
+  assert(!f.calls.some(c=>c.o.body instanceof FormData));
+  assert.equal(f.map.get('novelaiState').recent[0].stage,'provider_decode');
  }
 });

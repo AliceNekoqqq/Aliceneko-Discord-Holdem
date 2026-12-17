@@ -2,6 +2,7 @@
 import {DEFAULT_POSITIVE_PREFIX,DEFAULT_POSITIVE_SUFFIX,DEFAULT_NEGATIVE_PROMPT} from './novelai-default-prompts.mjs';
 import {HONGXIAODOU_IMAGE_INSTRUCTION} from './novelai-character-profile.mjs';
 import {openImagePreferences,handleImagePreferences,IMAGE_MODEL_CHOICES} from './novelai-preferences-ui.mjs';
+import {imageExtension,readImageBatch} from './novelai-images.mjs';
 import {imageApi,MAX_IMAGE_BYTES,isV5Model,readV5Images,readV5Quota} from './novelai-v5.mjs';
 import {APPEARANCE_MAX_LENGTH,loadAppearanceCaptions,manageAppearance,manageAppearanceDraft} from './novelai-appearance.mjs';
 import {appearanceEditorEntry} from './novelai-appearance-ui.mjs';
@@ -284,16 +285,27 @@ export class NovelAIService{
   const {job}=claim;let status='failed',stage='provider_request',providerStatus=null,deliveryStatus=null,errorCode=null,noticeDelivered=null;
   let limitUntil=0,retryRateLimit=false,sentImage;
   try{
-   const streaming=isV5Model(job.request.model);
+   const base=imageApi(this.env.NOVELAI_API_BASE_URL);
+   const gateway=base==='https://nai.tiaoshu.de';
+   const count=job.request.parameters.n_samples;
+   const v5=isV5Model(job.request.model),streaming=v5&&!gateway;
+   let path=streaming?'/ai/generate-image-stream':'/ai/generate-image';
    const headers={Authorization:'Bearer '+this.env.NOVELAI_API_KEY,Accept:streaming?'application/msgpack':'application/json'};
    let body=JSON.stringify(job.request);
+   if(gateway){
+    // This gateway serves completed images for both model families on the synchronous route.
+    path+=count===1?'?raw=1&format=image&compress=off':'?compress=off';
+    headers.Accept='image/png, application/zip, application/octet-stream, application/json';
+    headers['X-No-Compress']='1';
+    if(v5)body=JSON.stringify({...job.request,parameters:{...job.request.parameters,stream:undefined}});
+   }
    if(streaming){
     const form=new FormData();
     form.append('request',new Blob([body],{type:'application/json'}));
     body=form;
    }else headers['Content-Type']='application/json';
    // Workers supports manual redirects. The HTTP check below rejects 3xx without forwarding the token.
-   const response=await this.fetcher(imageApi(this.env.NOVELAI_API_BASE_URL)+(streaming?'/ai/generate-image-stream':'/ai/generate-image'),{method:'POST',headers,body,redirect:'manual',signal:AbortSignal.timeout(100000)});
+   const response=await this.fetcher(base+path,{method:'POST',headers,body,redirect:'manual',signal:AbortSignal.timeout(100000)});
    providerStatus=response.status;
    if(providerStatus===429){
     limitUntil=rateLimitDeadline(response,this.now());
@@ -301,19 +313,17 @@ export class NovelAIService{
    }
    if(!response.ok){const e=Error('novelai_http');e.status=response.status;throw e;}
    stage='provider_decode';
-   const count=job.request.parameters.n_samples;
-   const images=streaming?await readV5Images(response,count):(await response.json()).images;
+   const images=streaming?await readV5Images(response,count):await readImageBatch(response,count);
    if(!Array.isArray(images)||images.length!==count)throw Error('invalid_image_response');
    const form=new FormData(),attachments=[];let total=0;
-   for(const [index,item]of images.entries()){
-    if(!streaming&&(typeof item?.image!=='string'||item.image.length>14000000))throw Error('invalid_image_response');
-    const bytes=streaming?item:Uint8Array.from(atob(item.image),c=>c.charCodeAt(0));
+   for(const [index,bytes]of images.entries()){
     total+=bytes.length;
-    if(total>MAX_IMAGE_BYTES||bytes[0]!==137||bytes[1]!==80||bytes[2]!==78||bytes[3]!==71)throw Error('invalid_image_response');
-    const filename=`novelai-${index+1}.png`;form.append(`files[${index}]`,new Blob([bytes],{type:'image/png'}),filename);attachments.push({id:index,filename});
+    if(total>MAX_IMAGE_BYTES)throw Error('image_response_too_large');
+    const ext=imageExtension(bytes),filename=`novelai-${index+1}.${ext}`;
+    form.append(`files[${index}]`,new Blob([bytes],{type:'image/'+ext}),filename);attachments.push({id:index,filename});
    }
    const p=job.request.parameters;
-   const modelName=streaming?IMAGE_MODEL_CHOICES.find(([,id])=>id===job.request.model)[0]:'NovelAI';
+   const modelName=v5?IMAGE_MODEL_CHOICES.find(([,id])=>id===job.request.model)[0]:'NovelAI';
    form.append('payload_json',JSON.stringify({content:`🎨 <@${job.user}> · ${modelName} · ${p.width}×${p.height} · ${p.steps}步 · CFG ${p.scale} · 种子 ${p.seed}`,attachments,nonce:job.id,enforce_nonce:true,allowed_mentions:{parse:[]},...(job.reference?{message_reference:{message_id:job.reference,fail_if_not_exists:false}}:{})}));
    stage='discord_upload';status='delivery_failed';
    const sent=await this.fetcher('https://discord.com/api/v10/channels/'+job.channel+'/messages',{method:'POST',headers:{Authorization:'Bot '+this.env.BOT_TOKEN},body:form,signal:AbortSignal.timeout(15000)});
@@ -327,7 +337,7 @@ export class NovelAIService{
    }else{
     errorCode=/Illegal invocation/.test(e.message||'')?'fetch_binding':['TimeoutError','AbortError'].includes(e.name)?'timeout':e.status?'http':stage==='provider_decode'?'response_format':'request_failed';
     console.warn('novelai_job_failed',{stage,errorCode,providerStatus,deliveryStatus});
-    noticeDelivered=await this.notice(job,status==='delivery_failed'?'图片已生成，但发送失败；没有自动重新生图。':e.status===401||e.status===403?'NovelAI 凭证无效或没有访问权限，请联系开发者。':e.status===402?'NovelAI 额度不足，请联系开发者。':e.status===429?`NovelAI 限流，这批已结束。请在 <t:${Math.ceil(limitUntil/1000)}:R> 后再试。`:'本次生图失败或结果无法确认，没有自动重试。若频道已出现图片，请勿重复发起。');
+    noticeDelivered=await this.notice(job,status==='delivery_failed'?'图片已生成，但发送失败；没有自动重新生图。':stage==='provider_decode'?'生图服务已返回结果，但图片格式、大小或数量不符合要求，未发送到频道。为避免重复扣费，未自动重试。':e.status===401||e.status===403?'NovelAI 凭证无效或没有访问权限，请联系开发者。':e.status===402?'NovelAI 额度不足，请联系开发者。':e.status===429?`NovelAI 限流，这批已结束。请在 <t:${Math.ceil(limitUntil/1000)}:R> 后再试。`:'本次生图失败或结果无法确认，没有自动重试。若频道已出现图片，请勿重复发起。');
    }
   }
   finally{
