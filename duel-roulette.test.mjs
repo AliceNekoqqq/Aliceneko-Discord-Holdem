@@ -144,11 +144,10 @@ test('roulette replacement resets duration even for identical names, then clears
  await advance(6*60000);assert.equal(member.nick,'乙');
  await advance(4*60000);assert.equal(member.nick,null);assert.deepEqual(member.writes,['甲','乙',null]);assert.equal(st.alarm,null);
 });
-test('failed replacement leaves the earlier rollback armed and duel rules unchanged',async tst=>{
+test('failed cross-game replacement leaves the earlier rollback armed',async tst=>{
  const {member,submit,advance,record,st}=renameFixture(tst);
  const first=await submit('甲');await advance(1);const until=st.alarm;
- await assert.rejects(submit('死斗',false,'duel'),/已有昵称惩罚/);
- const next=await submit('乙');member.fail=403;await advance(1);
+ const next=await submit('乙',false,'duel');member.fail=403;await advance(1);
  assert.equal((await record(next)).status,'failed');assert.equal((await record(first)).status,'activeRename');
  delete member.fail;await advance(until-Date.now());assert.equal(member.nick,'原昵称');
 });
@@ -162,4 +161,19 @@ test('only the newest queued nickname is applied and restored after a restart',a
  const {member,submit,advance}=renameFixture(tst);
  await submit('甲');await submit('乙');await advance(1);await submit('丙');await advance(1);
  await advance(600000);assert.deepEqual(member.writes,['乙','丙','原昵称']);
+});
+
+for(const [from,to,minutes] of [
+ ['duel','duel',5],
+ ['devil_roulette','duel',5],
+ ['duel','devil_roulette',10]
+])test(`nickname replacement ${from} -> ${to} uses only the new ${minutes} minute deadline`,async tst=>{
+ const {st,member,submit,advance,record}=renameFixture(tst);
+ const first=await submit('甲',false,from);await advance(1);await advance(60000);
+ const next=await submit('乙',false,to);await advance(1);
+ assert.equal((await record(first)).status,'expired');assert.equal((await record(next)).original,'原昵称');
+ assert.equal(st.alarm,Date.now()+minutes*60000);
+ await advance(minutes*60000-1);assert.equal(member.nick,'乙');
+ await advance(1);assert.equal(member.nick,'原昵称');assert.equal(st.alarm,null);
+ await advance(600000);assert.deepEqual(member.writes,['甲','乙','原昵称']);
 });

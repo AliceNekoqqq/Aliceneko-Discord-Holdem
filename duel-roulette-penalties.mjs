@@ -3,7 +3,7 @@ const ID=/^\d{1,20}$/;
 const LIVE=['prepareRename','applyingRename','activeRename','restoringRename'];
 const otherRenames=(records,p)=>Object.values(records).filter(x=>x.id!==p.id&&x.loser===p.loser&&LIVE.includes(x.status));
 function supersede(p){
- p.status='expired';p.notice='改名惩罚已由新一局恶魔轮盘替代。';delete p.retryAt;
+ p.status='expired';p.notice='本次改名已被新一局的改名惩罚覆盖。';delete p.retryAt;
 }
 export const penaltyStub=(env,guild)=>env.TABLES.get(env.TABLES.idFromName(`duel-roulette-penalties:${guild}`));
 export async function penaltyRequest(env,guild,action,data){const r=await penaltyStub(env,guild).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'duelRoulettePenalty',guild,action,...data})});const answer=await r.json();if(!r.ok||answer.error)throw Error(answer.error||'惩罚服务暂时繁忙。');return answer;}
@@ -25,10 +25,8 @@ export class DuelRoulettePenalties {
   if(q.action==='mute'&&p.status==='pending'&&now<p.until){this.queueMute(p,now,p.muteMinutes);await this.save(records,q.guild);return summary(p);}
   if(q.action==='submit'&&p.status==='renamePending'&&now<p.renameUntil){
    const nick=String(q.nickname||'').trim();if(!nick||[...nick].length>32||/[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(nick))throw Error('请输入 1～32 字的正常昵称。');
-   const previous=otherRenames(records,p);
-   if(previous.some(x=>p.game!=='devil_roulette'||x.game!==p.game))throw Error('输家已有昵称惩罚正在生效，请稍后重试。');
    // Stop stale writes, but retain rollback for a PATCH whose outcome is unknown.
-   for(const old of previous){
+   for(const old of otherRenames(records,p)){
     if(old.status==='prepareRename')supersede(old);
     if(old.status==='applyingRename'){old.status='restoringRename';old.retryAt=old.restoreAt;}
    }
