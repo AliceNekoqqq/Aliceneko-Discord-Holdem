@@ -361,3 +361,25 @@ test('a partial V5 stream never uploads a preview or repeats a paid generation',
  const [last]=f.map.get('novelaiState').recent;
  assert.equal(last.stage,'provider_decode');assert.equal(last.status,'failed');assert.equal(f.calls.filter(c=>c.url.includes('novelai.net')).length,1);
 });
+
+test('configured image gateway handles both generation formats and quota without following redirects',async t=>{
+ const base='https://nai.tiaoshu.de',env={NOVELAI_API_BASE_URL:base+'/',NOVELAI_API_KEY:'test-secret'};
+ for(const [params,path] of [[{},'/ai/generate-image'],[{model:'nai-diffusion-5-full'},'/ai/generate-image-stream']]){
+  const f=fixture(async url=>url.startsWith(base)?new Response(null,{status:302,headers:{Location:'https://example.org'}}):Response.json({id:'9'}));
+  Object.assign(f.host.env,env);
+  await f.request('1','10',{params});await f.service.alarm();
+  const requests=f.calls.filter(c=>c.o.headers.Authorization==='Bearer test-secret');
+  assert.deepEqual(requests.map(c=>c.url),[base+path]);
+  assert.equal(requests[0].o.redirect,'manual');
+ }
+ const quota=t.mock.method(globalThis,'fetch',async()=>Response.json({usage:{percent:42}}));
+ const result=await handleImageCommand(env,{user:{id:'10'}},{name:'额度'});
+ assert.match(result.data.content,/42%/);
+ const [url,options]=quota.mock.calls[0].arguments;
+ assert.equal(url,base+'/user/subscription');assert.equal(options.redirect,'manual');
+ assert.equal(options.headers.Authorization,'Bearer test-secret');
+});
+test('invalid gateway settings cannot send a token over HTTP or to another host',async()=>{
+ const {imageApi}=await import('./novelai-v5.mjs');
+ for(const base of ['http://nai.tiaoshu.de','https://nai.tiaoshu.de.example.org','https://nai.tiaoshu.de@evil.test',''])assert.throws(()=>imageApi(base));
+});

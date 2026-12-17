@@ -1,6 +1,11 @@
 import {decode} from '@msgpack/msgpack';
 
 export const IMAGE_API='https://image.novelai.net';
+export function imageApi(base=IMAGE_API) {
+  const origin=base.trim().replace(/\/+$/,'');
+  if(origin!==IMAGE_API&&origin!=='https://nai.tiaoshu.de')throw Error('生图服务地址配置无效。');
+  return origin;
+}
 export const V5_MODELS=[['NovelAI V5 Full','nai-diffusion-5-full'],['NovelAI V5 Curated','nai-diffusion-5-curated']];
 export const isV5Model=model=>V5_MODELS.some(([,id])=>id===model);
 export const MAX_IMAGE_BYTES=9_500_000;
@@ -53,10 +58,10 @@ export async function readV5Images(response,count) {
   }
 }
 
-export async function readV5Quota(apiKey,fetcher=fetch) {
+export async function readV5Quota(apiKey,fetcher=fetch,base) {
   if(!apiKey)return '红小豆的 NovelAI 账号尚未配置。';
   try {
-    const response=await fetcher(IMAGE_API+'/user/subscription',{
+    const response=await fetcher(imageApi(base)+'/user/subscription',{
       method:'GET',headers:{Authorization:'Bearer '+apiKey,Accept:'application/json'},
       redirect:'manual',signal:AbortSignal.timeout(8000)
     });

@@ -2,7 +2,7 @@
 import {DEFAULT_POSITIVE_PREFIX,DEFAULT_POSITIVE_SUFFIX,DEFAULT_NEGATIVE_PROMPT} from './novelai-default-prompts.mjs';
 import {HONGXIAODOU_IMAGE_INSTRUCTION} from './novelai-character-profile.mjs';
 import {openImagePreferences,handleImagePreferences,IMAGE_MODEL_CHOICES} from './novelai-preferences-ui.mjs';
-import {IMAGE_API,MAX_IMAGE_BYTES,isV5Model,readV5Images,readV5Quota} from './novelai-v5.mjs';
+import {imageApi,MAX_IMAGE_BYTES,isV5Model,readV5Images,readV5Quota} from './novelai-v5.mjs';
 import {APPEARANCE_MAX_LENGTH,loadAppearanceCaptions,manageAppearance,manageAppearanceDraft} from './novelai-appearance.mjs';
 import {appearanceEditorEntry} from './novelai-appearance-ui.mjs';
 export {imagePreferencesInteraction} from './novelai-preferences-ui.mjs';
@@ -154,7 +154,7 @@ export async function handleImageCommand(env,i,action,preparePrompt){
  try{
   const user=String(i.member?.user?.id||i.user?.id||'');
   const guild=String(i.guild_id||i.guild?.id||'');
-  if(action.name==='额度')return privateReply(await readV5Quota(env.NOVELAI_API_KEY));
+  if(action.name==='额度')return privateReply(await readV5Quota(env.NOVELAI_API_KEY,fetch,env.NOVELAI_API_BASE_URL));
   const admin=Boolean(env.DEVELOPER_DISCORD_USER_ID)&&user===String(env.DEVELOPER_DISCORD_USER_ID);
   if(['默认','试画'].includes(action.name)&&!admin)return privateReply('只有开发者可以调整默认参数或开放前试画。');
   if(action.name==='偏好'&&!(action.options||[]).length)return openImagePreferences(i,payload=>imageRpc(env,payload));
@@ -284,7 +284,7 @@ export class NovelAIService{
     body=form;
    }else headers['Content-Type']='application/json';
    // Workers supports manual redirects. The HTTP check below rejects 3xx without forwarding the token.
-   const response=await this.fetcher(IMAGE_API+(streaming?'/ai/generate-image-stream':'/ai/generate-image'),{method:'POST',headers,body,redirect:'manual',signal:AbortSignal.timeout(100000)});
+   const response=await this.fetcher(imageApi(this.env.NOVELAI_API_BASE_URL)+(streaming?'/ai/generate-image-stream':'/ai/generate-image'),{method:'POST',headers,body,redirect:'manual',signal:AbortSignal.timeout(100000)});
    providerStatus=response.status;
    if(providerStatus===429){
     limitUntil=rateLimitDeadline(response,this.now());
