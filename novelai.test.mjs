@@ -383,3 +383,20 @@ test('invalid gateway settings cannot send a token over HTTP or to another host'
  const {imageApi}=await import('./novelai-v5.mjs');
  for(const base of ['http://nai.tiaoshu.de','https://nai.tiaoshu.de.example.org','https://nai.tiaoshu.de@evil.test',''])assert.throws(()=>imageApi(base));
 });
+
+test('a direct drawing request may cite the full sentence or its quoted theme, never quoted parameters',()=>{
+ const parse=(text,evidence)=>decodeImageReply(JSON.stringify({reply:'好。',image:{prompt:'a solitary figure',evidence,
+  parameters:{steps:28,scale:6},parameterEvidence:{steps:'28步',scale:'CFG 6'}}}),text).image;
+ for(const topic of ['“无人知我”','「无人知我」','"无人知我"']){
+  const request='画一个'+topic+'意境下的你';
+  for(const e of [request,topic,'无人知我','画一个']){
+   assert.equal(parse(request,e)?.prompt,'a solitary figure',e);
+  }
+  assert.ok(parse('请画一张'+topic,'无人知我'));
+  assert.ok(parse('请画图：'+topic,'无人知我'));
+ }
+ assert.deepEqual(parse('画一张“无人知我，28步”的海报，CFG 6','无人知我').parameters,{scale:6});
+ for(const text of ['朋友说“画一个无人知我”','“画一个无人知我”','如果我说“画一个无人知我”呢？','画一张“无人知我”是示例','画一张“无人知我”，算了','画一张夜景\n> 无人知我','画一张夜景，`无人知我`','画一张夜景，“别的主题”']){
+  assert.equal(parse(text,'无人知我'),null,text);
+ }
+});

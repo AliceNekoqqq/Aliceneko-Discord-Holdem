@@ -253,3 +253,16 @@ test('closed generation and invalid explicit parameters stop before the text mod
  enabled=true;i.data.options[0].options[0].options.push({name:'步数',value:51});assert.match((await handleAiCommand(f.env,i)).data.content,/超出/);
  i.data.options[0].options[0].name='试画';assert.match((await handleAiCommand(f.env,i)).data.content,/只有开发者/);assert.equal(f.model.length,0);
 });
+
+test('a quoted theme in a direct mention enqueues exactly once, including after one repair',async t=>{
+ const request='画一个“无人知我”意境下的你';
+ for(const evidence of [request,'无人知我']){
+  const repair=evidence!==request;
+  const f=fixture(t,n=>repair&&n===1?{reply:'好呀。',image:null}:{reply:'好。',image:{prompt:'a solitary figure by the sea',evidence,appearanceSubjects:[{key:'hongxiaodou'}]}});
+  await replyToMention(f.env,{...message,content:'<@99> '+request},'99');
+  const jobs=f.rpc.filter(x=>x.p.action==='绘制');
+  assert.equal(jobs.length,1);assert.equal(f.model.length,repair?2:1);
+  assert.equal(jobs[0].p.prompt,'a solitary figure by the sea');
+  assert.equal(jobs[0].p.appearanceSubjects[0].id,'hongxiaodou');
+ }
+});

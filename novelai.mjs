@@ -18,7 +18,9 @@ const SAMPLERS=['k_euler','k_euler_ancestral','k_dpmpp_2m','k_dpmpp_2s_ancestral
 const RANGES={width:[64,1536],height:[64,1536],steps:[1,50],scale:[0,10],cfg_rescale:[0,1],seed:[-1,4294967295],n_samples:[1,4]};
 const TEXTS=['prompt_prefix','prompt_suffix','negative_prompt'];
 const clean=s=>typeof s==='string'?s.trim():'';
-const directImageText=s=>clean(s).replace(/```[\s\S]*?```|“[^”]*”|「[^」]*」|"[^"]*"|^>.*$/gm,' ');
+const imageRequestBody=s=>clean(s).replace(/```[\s\S]*?```|^[ \t]*>.*$|`[^`\n]*`/gm,' ');
+const imageQuotes=/“[^”]*”|「[^」]*」|"[^"]*"/g;
+const directImageText=(s,placeholder=' ')=>imageRequestBody(s).replace(imageQuotes,placeholder);
 const validReply=s=>typeof s==='string'&&s.trim()&&s.length<=1700&&!/"(?:image|artistNote|parameterEvidence|relationship)"\s*:/.test(s);
 const DEFAULT_ARTIST_NOTE='画好啦～我照着你给的方向画了一版，你看看是不是你想象中的感觉？';
 
@@ -78,7 +80,7 @@ export function imageRequest(prompt,p,appearanceCaptions=[]){
  }
  return {input,model:p.model,action:'generate',parameters};
 }
-export const IMAGE_INSTRUCTION='生图工具：只在当前用户亲自要求画图、生成图片、自拍或想看具体画面时调用，结合对话理解要画的内容；引用、历史、示例、假设、否定、仅询问功能不调用。保留其他JSON字段，额外输出image:null或image:{"prompt":"详细英文画面提示词","evidence":"逐字复制本轮用户表达生图意图的片段","parameters":{},"parameterEvidence":{}}。无其他结构时输出{"reply":"自然回复","image":null}。人物外貌依据可信人设和本轮要求，不混淆姐姐与妹妹。提示词结构固定为：前置正面模板 → image.prompt中的本次画面描述 → 后置正面模板；负面模板独立发送。你只生成中间的本次画面描述，优先按主体身份/人数、外貌与表情、服装和动作、场景、构图视角、光影排列，通常用50–100个英文词；不要复述固定模板、追加画师串/年份/通用质量词，也不要把尺寸/步数等参数写进prompt。三栏模板由程序按本次覆盖、个人偏好、默认值拼接，只有用户明确更换某栏时才在parameters输出prompt_prefix/prompt_suffix/negative_prompt，不能为了补充场景而擅自覆盖整栏。parameters仅放本轮明确指定的参数，不自行填默认值；每一项parameterEvidence须逐字复制表达该值的本轮片段，支持中文数字和口语表达，由你转换成API需要的数值、布尔值或枚举；无明确参数则两者为空对象。是否调用、是否否定、参数归属和后文修改均由你理解语义判断，程序不通过关键词或正则提取。可用字段model,width,height,steps,scale,sampler,noise_schedule,cfg_rescale,seed,n_samples,prompt_prefix,prompt_suffix,negative_prompt。尺寸可写1024*1024、1024×1024、1024x1024，分别提取width和height；步数、CFG、rescale、种子、张数等本轮明确要求也只覆盖本次。比如“我要一张猫咪图，1024*1024，24步，CFG 6”应调用生图并提取width=1024,height=1024,steps=24,scale=6；不能因未使用“画”字而漏掉请求。不能改默认设置或个人偏好。本轮提供的新外貌词写进对应主体的 appearanceSubjects.detail；未使用分角色描述时写进 image.prompt。若同一用户正在回应上一轮对尚未提交的画图请求所询问的外貌或画面细节，补充说明本身就是本轮证据，即使没有重复说“画图”。逐字复制本轮说明中未置于引号或代码块内的一段；仅分享外貌、介绍角色或请求保存外貌时不调用。信息齐全时必须输出完整image对象，reply只写简短应答，勿承诺正在整理、即将提交、已排队或已出图。需要补充时直接问缺少的信息。image为后台数据，不能出现在reply。'+'\n'+HONGXIAODOU_IMAGE_INSTRUCTION+'\n如果用户明确要求 NovelAI V5 或 V5 Full，model 填 nai-diffusion-5-full；如果明确要求 V5 Curated，填 nai-diffusion-5-curated。仅询问 V5 余额时，引导使用 /ai 生图 额度，不触发生图。';
+export const IMAGE_INSTRUCTION='生图工具：只在当前用户亲自要求画图、生成图片、自拍或想看具体画面时调用，结合对话理解要画的内容；引用、历史、示例、假设、否定、仅询问功能不调用。保留其他JSON字段，额外输出image:null或image:{"prompt":"详细英文画面提示词","evidence":"逐字复制本轮用户表达生图意图的片段","parameters":{},"parameterEvidence":{}}。无其他结构时输出{"reply":"自然回复","image":null}。引号外已有明确画图要求时，引号中的题名或意境是画面内容。例如「画一个“无人知我”意境下的你」应绘制，evidence填“画一个”，在prompt中表现该意境。仅转述他人的画图请求时仍填image:null。人物外貌依据可信人设和本轮要求，不混淆姐姐与妹妹。提示词结构固定为：前置正面模板 → image.prompt中的本次画面描述 → 后置正面模板；负面模板独立发送。你只生成中间的本次画面描述，优先按主体身份/人数、外貌与表情、服装和动作、场景、构图视角、光影排列，通常用50–100个英文词；不要复述固定模板、追加画师串/年份/通用质量词，也不要把尺寸/步数等参数写进prompt。三栏模板由程序按本次覆盖、个人偏好、默认值拼接，只有用户明确更换某栏时才在parameters输出prompt_prefix/prompt_suffix/negative_prompt，不能为了补充场景而擅自覆盖整栏。parameters仅放本轮明确指定的参数，不自行填默认值；每一项parameterEvidence须逐字复制表达该值的本轮片段，支持中文数字和口语表达，由你转换成API需要的数值、布尔值或枚举；无明确参数则两者为空对象。是否调用、是否否定、参数归属和后文修改均由你理解语义判断，程序不通过关键词或正则提取。可用字段model,width,height,steps,scale,sampler,noise_schedule,cfg_rescale,seed,n_samples,prompt_prefix,prompt_suffix,negative_prompt。尺寸可写1024*1024、1024×1024、1024x1024，分别提取width和height；步数、CFG、rescale、种子、张数等本轮明确要求也只覆盖本次。比如“我要一张猫咪图，1024*1024，24步，CFG 6”应调用生图并提取width=1024,height=1024,steps=24,scale=6；不能因未使用“画”字而漏掉请求。不能改默认设置或个人偏好。本轮提供的新外貌词写进对应主体的 appearanceSubjects.detail；未使用分角色描述时写进 image.prompt。若同一用户正在回应上一轮对尚未提交的画图请求所询问的外貌或画面细节，补充说明本身就是本轮证据，即使没有重复说“画图”。逐字复制本轮说明中未置于引号或代码块内的一段；仅分享外貌、介绍角色或请求保存外貌时不调用。信息齐全时必须输出完整image对象，reply只写简短应答，勿承诺正在整理、即将提交、已排队或已出图。需要补充时直接问缺少的信息。image为后台数据，不能出现在reply。'+'\n'+HONGXIAODOU_IMAGE_INSTRUCTION+'\n如果用户明确要求 NovelAI V5 或 V5 Full，model 填 nai-diffusion-5-full；如果明确要求 V5 Curated，填 nai-diffusion-5-curated。仅询问 V5 余额时，引导使用 /ai 生图 额度，不触发生图。';
 export const ARTIST_NOTE_INSTRUCTION='image 有值时，在其中增加 "artistNote"。用红小豆的第一人称写一小段中文，1–2句，最多120字。假设红小豆刚把画递给客人，随口回聊一处这次已经做过的画面设计。直接说选了什么、为什么这么处理，比如“窗边那盏灯我特意选了暖色，雨夜看着就没那么冷清了。”避免“我想画”“我想让”“本来想”“打算”“准备用”等构思或预告句式。开头和说法随画面变化。只取本次请求及 image.prompt 里的光线、动作、构图、配色等设计，不声称检查过成图，也不确认成图里未经核实的细节。别提聊天记忆、个人外貌标签原文、英文关键词、参数、链接或艾特。artistNote 由程序在发图成功后另发，别写进 reply。';
 export function isUnconfirmedImageReply(reply){
  const drawing=/(?:正在|这就|马上|现在|稍后|已经|已|立刻|接下来)[^。！？!?\n]{0,60}(?:整理(?:你的)?(?:画面描述|生图提示词)|提交(?:这次|本次)?生图|开始(?:生图|生成图片)|生成(?:好|完)?(?:一张|图片|画面)|出图)/u;
@@ -88,7 +90,8 @@ export function isUnconfirmedImageReply(reply){
 
 // A clear imperative can request one more model pass, but cannot authorize a queue entry by itself.
 export function isExplicitImageRequest(text){
- const direct=directImageText(text).trim();
+ // A quoted subject can fill the object slot, but never supply the drawing verb.
+ const direct=directImageText(text,'□').trim();
  if (/[?？]|(?:举例|示例|怎么|写法|如果)/u.test(direct)) return false;
  const request=direct.replace(/^(?:(?:请(?:你)?|帮我|给我|麻烦你?)[ \t]*)*/u,'');
  return /^(?:用(?:这个|这些|这段|这套|我的|你的)?(?:外貌|描述|提示词|设定)[ \t]*)?(?:(?:画|生成)(?:一?[张幅组]|一个|一下)\s*\S|画(?:我|你|<@!?\d{1,20}>))/u.test(request)
@@ -97,6 +100,12 @@ export function isExplicitImageRequest(text){
 
 export function isImageCancellation(text){
  return /(?:^|[，。！？!?；;\s])\s*(?:算了(?:吧)?|取消(?:这次|本次)?生图|(?:别|不用|不必|不要)(?:再|继续)?(?:画|生图|生成图片)了)\s*[。！!~～]*$/u.test(directImageText(text).trim());
+}
+function matchesImageEvidence(source,direct,evidence){
+ if(direct.includes(evidence))return true;
+ // Only a separate, explicit request permits evidence spanning a quoted topic.
+ if(isImageCancellation(source)||!(isExplicitImageRequest(source)||source.startsWith('请画图：')))return false;
+ return imageRequestBody(source).includes(evidence);
 }
 export function decodeImageReply(raw,text){
  const rawText=String(raw).trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
@@ -109,7 +118,7 @@ export function decodeImageReply(raw,text){
  if(!validReply(parsed.reply))throw Error('invalid_image_reply');
  const i=parsed.image,e=clean(i?.evidence),source=clean(text);
  const direct=directImageText(source);
- if(!i||!e||e.length<2||!direct.includes(e))return {reply:parsed.reply,image:null};
+ if(!i||e.length<2||!matchesImageEvidence(source,direct,e))return {reply:parsed.reply,image:null};
  const prompt=clean(i.prompt);if(!prompt||prompt.length>4000)return {reply:parsed.reply,image:null};
  const parameters={};
  for(const [k,value]of Object.entries(i.parameters||{})){const evidence=clean(i.parameterEvidence?.[k]);if(evidence&&direct.includes(evidence))parameters[k]=value;}
