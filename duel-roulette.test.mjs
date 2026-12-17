@@ -86,3 +86,80 @@ test('late punishment choices cannot replace a committed result',async()=>{
  const st=storage(),service=new DuelRoulettePenalties({ctx:{storage:st},env:{BOT_TOKEN:'test'}}),t=started();model.settle(t,'1','胜利');await service.dispatch({guild:'3',action:'create',penalty:t.penalty});await service.dispatch({guild:'3',action:'mute',id:t.penalty.id,user:'1'});
  const before=await st.get('duelRoulettePenalties');await assert.rejects(()=>service.dispatch({guild:'3',action:'rename',id:t.penalty.id,user:'1'}),/已提交/);assert.deepEqual(await st.get('duelRoulettePenalties'),before);
 });
+
+test('both roulette views show counted inventories without sharing intel or item controls',()=>{
+ const t=started('devil_roulette');
+ Object.assign(t.state,{turnPlayerId:'1',shells:[false,true,true,false],pointer:0,
+  items:{1:['beer','beer'],4:['phone','saw']},knownShells:{1:{0:false},4:{2:true}}});
+ for(const id of ['1','4']){
+  const mine=id==='1',p=panel(t,id),details=panel(t,id,'',true);
+  for(const view of [p,details]){
+   const opponent=view.embeds[0].fields.find(f=>f.name==='对手的道具').value;
+   assert.match(opponent,mine?/手机 ×1.*手锯 ×1/s:/啤酒 ×2/);
+   assert.doesNotMatch(JSON.stringify(view),mine?/往后第 2 发是实弹/:/当前这一发是空弹/);
+   assert(!view.components.flatMap(r=>r.components).some(c=>/~(phone|saw)$/.test(c.custom_id)));
+  }
+  assert.match(p.embeds[0].fields.find(f=>f.name==='你的道具').value,mine?/啤酒 ×2/:/手机 ×1/);
+  assert.match(p.embeds[0].fields.find(f=>f.name==='你的情报').value,mine?/当前这一发是空弹/:/往后第 2 发是实弹/);
+ }
+ model.shootOrItem(t,'1','beer');
+ const seen=()=>panel(t,'4').embeds[0].fields.find(f=>f.name==='对手的道具').value;
+ assert.match(seen(),/啤酒 ×1/);model.shootOrItem(t,'1','beer');assert.equal(seen(),'无道具');
+});
+
+function renameFixture(tst,initial='原昵称'){
+ tst.mock.timers.enable({apis:['Date'],now:1700000000000});
+ const st=storage(),host={ctx:{storage:st},env:{}};
+ const member={nick:initial,writes:[]};
+ const service=()=>{
+  const s=new DuelRoulettePenalties(host);
+  s.api=async(guild,user,method,body)=>{
+   if(method==='PATCH'){
+    if(member.fail)throw Object.assign(Error('Discord error'),{status:member.fail});
+    member.nick=body.nick;member.writes.push(body.nick);
+   }
+   return {nick:member.nick};
+  };
+  return s;
+ };
+ async function submit(nickname,surrender=false,type='devil_roulette'){
+  const t=started(type);model.settle(t,'1','胜利',Date.now(),surrender);
+  const q={guild:'3',user:'1',id:t.penalty.id};
+  await service().dispatch({...q,action:'create',penalty:t.penalty});
+  await service().dispatch({...q,action:'rename'});
+  await service().dispatch({...q,action:'submit',nickname});
+  return q.id;
+ }
+ const advance=async ms=>{tst.mock.timers.tick(ms);await service().alarm('3');};
+ return {st,member,submit,advance,record:async id=>(await st.get('duelRoulettePenalties'))[id]};
+}
+test('roulette replacement resets duration even for identical names, then clears a formerly unset nickname',async tst=>{
+ const {st,member,submit,advance,record}=renameFixture(tst,null);
+ const first=await submit('甲');await advance(1);await advance(4*60000);
+ const second=await submit('乙',true);await advance(1);
+ assert.equal(member.nick,'乙');assert.equal((await record(first)).status,'expired');
+ assert.equal(st.alarm,Date.now()+7*60000);
+ await advance(60000);await submit('乙');await advance(1);
+ assert.equal((await record(second)).status,'expired');assert.equal(st.alarm,Date.now()+10*60000);
+ await advance(6*60000);assert.equal(member.nick,'乙');
+ await advance(4*60000);assert.equal(member.nick,null);assert.deepEqual(member.writes,['甲','乙',null]);assert.equal(st.alarm,null);
+});
+test('failed replacement leaves the earlier rollback armed and duel rules unchanged',async tst=>{
+ const {member,submit,advance,record,st}=renameFixture(tst);
+ const first=await submit('甲');await advance(1);const until=st.alarm;
+ await assert.rejects(submit('死斗',false,'duel'),/已有昵称惩罚/);
+ const next=await submit('乙');member.fail=403;await advance(1);
+ assert.equal((await record(next)).status,'failed');assert.equal((await record(first)).status,'activeRename');
+ delete member.fail;await advance(until-Date.now());assert.equal(member.nick,'原昵称');
+});
+test('replacement survives retries and preserves subsequent manual edits',async tst=>{
+ const {member,submit,advance}=renameFixture(tst);
+ await submit('甲');await advance(1);await submit('乙');member.fail=503;await advance(1);
+ delete member.fail;await advance(20000);assert.equal(member.nick,'乙');
+ member.nick='人工修改';await advance(600000);assert.equal(member.nick,'人工修改');
+});
+test('only the newest queued nickname is applied and restored after a restart',async tst=>{
+ const {member,submit,advance}=renameFixture(tst);
+ await submit('甲');await submit('乙');await advance(1);await submit('丙');await advance(1);
+ await advance(600000);assert.deepEqual(member.writes,['乙','丙','原昵称']);
+});

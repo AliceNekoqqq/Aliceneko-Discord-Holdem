@@ -1,6 +1,10 @@
 // Persistent guild-scoped punishment outbox. SPDX-License-Identifier: AGPL-3.0-only
 const ID=/^\d{1,20}$/;
 const LIVE=['prepareRename','applyingRename','activeRename','restoringRename'];
+const otherRenames=(records,p)=>Object.values(records).filter(x=>x.id!==p.id&&x.loser===p.loser&&LIVE.includes(x.status));
+function supersede(p){
+ p.status='expired';p.notice='改名惩罚已由新一局恶魔轮盘替代。';delete p.retryAt;
+}
 export const penaltyStub=(env,guild)=>env.TABLES.get(env.TABLES.idFromName(`duel-roulette-penalties:${guild}`));
 export async function penaltyRequest(env,guild,action,data){const r=await penaltyStub(env,guild).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'duelRoulettePenalty',guild,action,...data})});const answer=await r.json();if(!r.ok||answer.error)throw Error(answer.error||'惩罚服务暂时繁忙。');return answer;}
 const summary=p=>p?{id:p.id,status:p.status,until:p.until,renameUntil:p.renameUntil,notice:p.notice||null,retryAt:p.retryAt||null}:null;
@@ -21,7 +25,13 @@ export class DuelRoulettePenalties {
   if(q.action==='mute'&&p.status==='pending'&&now<p.until){this.queueMute(p,now,p.muteMinutes);await this.save(records,q.guild);return summary(p);}
   if(q.action==='submit'&&p.status==='renamePending'&&now<p.renameUntil){
    const nick=String(q.nickname||'').trim();if(!nick||[...nick].length>32||/[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(nick))throw Error('请输入 1～32 字的正常昵称。');
-   if(Object.values(records).some(x=>x.id!==p.id&&x.loser===p.loser&&LIVE.includes(x.status)))throw Error('输家已有昵称惩罚正在生效，请稍后重试。');
+   const previous=otherRenames(records,p);
+   if(previous.some(x=>p.game!=='devil_roulette'||x.game!==p.game))throw Error('输家已有昵称惩罚正在生效，请稍后重试。');
+   // Stop stale writes, but retain rollback for a PATCH whose outcome is unknown.
+   for(const old of previous){
+    if(old.status==='prepareRename')supersede(old);
+    if(old.status==='applyingRename'){old.status='restoringRename';old.retryAt=old.restoreAt;}
+   }
    p.nickname=nick;p.status='prepareRename';p.retryAt=now+1;await this.save(records,q.guild);return summary(p);
   }
   throw Error('裁决已提交或窗口已到期。');
@@ -44,14 +54,23 @@ export class DuelRoulettePenalties {
      const member=await this.api(guild,p.loser);const existing=Date.parse(member.communication_disabled_until||'')||0;
      if(p.timeoutUntil<=Date.now()){p.status='expired';p.notice='禁言时段已结束，未重复延长。';}
      else {if(existing<p.timeoutUntil)await this.api(guild,p.loser,'PATCH',{communication_disabled_until:new Date(p.timeoutUntil).toISOString()});p.status='applied';p.notice=`已禁言 ${p.appliedMinutes} 分钟。`;}
-    }else if(p.status==='prepareRename'){
-     const member=await this.api(guild,p.loser);p.original=member.nick??null;p.restoreAt=Date.now()+p.renameMinutes*60000;p.status='applyingRename';p.retryAt=Date.now()+1;
-     await this.save(records,guild); // Recovery intent commits before changing Discord.
-     await this.api(guild,p.loser,'PATCH',{nick:p.nickname});p.status='activeRename';p.notice=`临时昵称已生效，${p.renameMinutes} 分钟后自动恢复。`;
-    }else if(p.status==='applyingRename'&&p.restoreAt>Date.now()){
-     const member=await this.api(guild,p.loser);
-     if(member.nick!==p.nickname&&(member.nick??null)!==p.original){p.status='externallyChanged';p.notice='昵称已被另外修改，保留当前昵称，不再覆盖。';}
-     else {if(member.nick!==p.nickname)await this.api(guild,p.loser,'PATCH',{nick:p.nickname});p.status='activeRename';p.notice=`临时昵称已生效，${p.renameMinutes} 分钟后自动恢复。`;}
+    }else if(p.status==='prepareRename'||p.status==='applyingRename'&&p.restoreAt>Date.now()){
+     const current=(await this.api(guild,p.loser)).nick??null;
+     const previous=otherRenames(records,p);
+     if(p.status==='prepareRename'){
+      const active=previous.find(x=>x.nickname===current);
+      // The nickname we may replace on retry differs from the final restore target.
+      p.beforeRename=current;p.original=active?active.original:current;
+      p.restoreAt=Date.now()+p.renameMinutes*60000;p.status='applyingRename';p.retryAt=Date.now()+1;
+      await this.save(records,guild);
+     }
+     const expected=Object.hasOwn(p,'beforeRename')?p.beforeRename:p.original;
+     if(current!==p.nickname&&current!==expected){p.status='externallyChanged';p.notice='昵称已被另外修改，保留当前昵称，不再覆盖。';}
+     else {
+      if(current!==p.nickname)await this.api(guild,p.loser,'PATCH',{nick:p.nickname});
+      for(const old of previous)supersede(old);
+      p.status='activeRename';p.notice=`临时昵称已生效，${p.renameMinutes} 分钟后自动恢复。`;
+     }
     }else{
      p.status='restoringRename';p.retryAt=Date.now()+1;await this.save(records,guild);
      const member=await this.api(guild,p.loser);if(member.nick===p.nickname)await this.api(guild,p.loser,'PATCH',{nick:p.original});p.status=member.nick===p.nickname?'restored':'externallyChanged';p.notice=member.nick===p.nickname?'临时昵称已自动恢复。':'昵称已被另外修改，保留当前昵称。';

@@ -10,7 +10,7 @@ export const duelCommand=definition('死斗','双人石头剪刀布，先赢两�
 export const devilCommand=definition('恶魔轮盘','双人弹巢与九种道具的回合对决');
 export const HELP={
  duel:'⚔️ **死斗**\n`/死斗 等待对手` 公开招募；`/死斗 发起挑战 玩家` 点名约战。邀请 1 分钟过期。\n双方在私密面板选择石头、剪刀或布，出拳后不能改。每轮 30 秒，先赢 2 轮获胜；最多 7 轮，平局也占一轮。仅一人超时则另一人得分；双方均超时则取消。\n胜者有 30 秒选择禁言 3 分钟或改名 5 分钟；不选自动禁言。选择改名后有 60 秒提交昵称，逾期放弃。昵称到期自动恢复；机器人权限不足会明确提示。应战代表同意惩罚。',
- devil_roulette:'🔫 **恶魔轮盘**\n`/恶魔轮盘 等待对手` 公开招募；`/恶魔轮盘 发起挑战 玩家` 点名约战。邀请 2 分钟过期。\n双方各 4 点生命，共用随机实弹/空弹枪膛。向自己打出空弹可继续行动；实弹通常造成 1 点伤害，手锯增至 2 点。每回合 60 秒，另有 2 秒宽限，超时自动向对手开枪。空仓重新装填、补发道具并交替先手。\n九种道具：放大镜、香烟、啤酒、手锯、手铐、手机、逆转器、肾上腺素、过期药。情报仅自己可见。生命高于 2 点时可确认认输。\n正常落败接受禁言 5 分钟或改名 10 分钟；认输为 3/7 分钟。胜者 60 秒不选自动禁言 5 分钟。应战代表同意惩罚。'
+ devil_roulette:'🔫 **恶魔轮盘**\n`/恶魔轮盘 等待对手` 公开招募；`/恶魔轮盘 发起挑战 玩家` 点名约战。邀请 2 分钟过期。\n双方各 4 点生命，共用随机实弹/空弹枪膛。向自己打出空弹可继续行动；实弹通常造成 1 点伤害，手锯增至 2 点。每回合 60 秒，另有 2 秒宽限，超时自动向对手开枪。空仓重新装填、补发道具并交替先手。\n九种道具：放大镜、香烟、啤酒、手锯、手铐、手机、逆转器、肾上腺素、过期药。双方道具和数量互相可见，探弹情报仅自己可见。生命高于 2 点时可确认认输。\n正常落败接受禁言 5 分钟或改名 10 分钟；认输为 3/7 分钟。再次受到轮盘改名惩罚时，新昵称覆盖旧昵称并重新计时，到期恢复最初的昵称。胜者 60 秒不选自动禁言 5 分钟。应战代表同意惩罚。'
 };
 export const help=type=>`${HELP[type]}\n\n改编自 ESSEX-CV9/ManageBot，AGPL-3.0。源代码：${SOURCE}`;
 export const key=(t,action)=>`dr:${t.epoch}:${t.version}:${action}`;
@@ -18,6 +18,10 @@ export const button=(t,action,text,style=2,disabled=false)=>({type:2,custom_id:k
 export const row=(...components)=>({type:1,components});
 const stamp=time=>`<t:${Math.floor(time/1000)}:R>`;
 const items=xs=>xs?.length?xs.map(k=>`${ITEM_DEFS[k].emoji}${ITEM_DEFS[k].name}`).join(' / '):'无道具';
+const inventory=(xs,reason=()=> '')=>[...new Set(xs)].map(k=>{
+ const note=reason(k);
+ return `${ITEM_DEFS[k].emoji} ${ITEM_DEFS[k].name} ×${xs.filter(x=>x===k).length}${note?` · ${note}`:''}`;
+}).join('\n')||'无道具';
 const penaltyRows=(t,id=null)=>{
  const action=a=>id?`p~${id}~${a}`:a;
  if(t.penalty.status==='renamePending')return [row(button(t,action('rename'),'填写 / 重填昵称',1))];
@@ -69,8 +73,9 @@ export function panel(t,id,notice='',details=false){
    {name:label(opponent),value:`${'❤️'.repeat(s.hp[opponent.id])}${'🖤'.repeat(GAME_CONFIG.hp-s.hp[opponent.id])} **${s.hp[opponent.id]}/${GAME_CONFIG.hp}**`,inline:true},
    {name:'弹巢',value:`剩余 **${s.totalRemaining}** 发 · ${s.inverterObscured?'数量暂时隐藏':`**${s.liveRemaining} 实弹 · ${s.blankRemaining} 空弹**`}`,inline:false},
    {name:'你的情报',value:Object.keys(s.knownShells[id]||{}).length?s.privateIntelText(id):'尚未探明弹位',inline:false},
-   {name:'你的道具',value:owned.length?owned.map(k=>`${ITEM_DEFS[k].emoji} ${ITEM_DEFS[k].name} ×${s.items[id].filter(x=>x===k).length}${unavailable(k)?` · ${unavailable(k)}`:''}`).join('\n'):'无道具',inline:false}
+   {name:'你的道具',value:inventory(s.items[id],unavailable),inline:true}
   ];
+  fields.push({name:'对手的道具',value:inventory(s.items[opponent.id]),inline:!details});
   if(!details&&(s.sawArmed||s.handcuffed.has(opponent.id)))fields.push({name:'当前效果',value:[s.sawArmed?'🪚 下次开枪实弹伤害 2 点，空弹也消耗手锯':null,s.handcuffed.has(opponent.id)?'🔗 对手下一次行动被跳过':null].filter(Boolean).join('\n'),inline:false});
   embeds=[{title:details?'恶魔轮盘 · 道具说明':'恶魔轮盘 · 私密操作台',color:mine?0xc36c4b:0x64748b,fields,description:details&&!owned.length?'你目前没有道具。':undefined,footer:{text:details?'道具立即使用，灰色按钮暂不可用':'超时自动向对手开枪 · 空弹自射可续行动'}}];
   if(details){rows.push(row(button(t,`p~${id}~panel`,'返回操作台',1)));return {content:text,embeds,components:rows,attachments:[],flags:64,allowed_mentions:mentions};}
