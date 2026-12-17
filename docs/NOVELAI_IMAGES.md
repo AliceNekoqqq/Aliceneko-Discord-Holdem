@@ -2,7 +2,7 @@
 
 ## 当前开放状态
 
-用户已确认开放，当前默认 `enabled:true`，可通过 @红小豆的自然语言请求或 `/ai 生图 绘制` 生图。开发者仍可用 `/ai 生图 默认 开放:false` 关闭。密钥仅在 Cloudflare 的 `NOVELAI_API_KEY` Secret 中；不进入模型提示词、队列或仓库。
+用户已确认开放，当前默认 `enabled:true`，可通过 @红小豆的自然语言请求或 `/ai 生图 绘制` 生图。开发者仍可用 `/ai 生图 默认 开放:false` 关闭。普通生图、V5 流式生图与额度查询共用 Cloudflare 的 `NOVELAI_API_BASE_URL`，仅允许已登记的 HTTPS 服务地址。切换提供方时与密钥一起更新。密钥仅在 Cloudflare 的 `NOVELAI_API_KEY` Secret 中；不进入模型提示词、队列或仓库。
 
 ## 使用
 
