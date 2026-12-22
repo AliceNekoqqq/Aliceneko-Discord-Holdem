@@ -16,7 +16,7 @@ import {CityService} from './city-service.mjs';
 import {cityCommand,cityInteraction,finishCity} from './city-ui.mjs';
 import {RedPackets,packetCard,finishRedPacket} from './red-packet.mjs';
 import {marriageCommand,completeMarriageInteraction} from './marriage.mjs';
-import {prankPenaltyCommand,prankPenaltyReply,sendPrankPenalty,PRANK_DELIVERY_RUNTIME,PRANK_DESTINATION} from './prank-penalty.mjs';
+import {prankPenaltyCommand,prankPenaltyReply,sendPrankPenalty,PRANK_DELIVERY_RUNTIME,PRANK_CHANNELS} from './prank-penalty.mjs';
 import {serveArt} from './tavern-art.mjs';
 import {serveAuctionArt} from './tavern-auction-art.mjs';
 import {servePetArt} from './pet-art.mjs';
@@ -526,7 +526,7 @@ async function handle(request,env,ctx){
       const imageGeneration={exists:Boolean(ai?.options?.some(o=>o.name==='生图')),schemaMatches:sameCommand(aiCommand,ai)};
       const modelSettings={exists:Boolean(ai?.options?.some(o=>o.name==='模型')),ready:Boolean(env.AI_MODEL_SETTINGS_KEY&&env.DEVELOPER_DISCORD_USER_ID)};
       const prank=inventory.definitions?.find(c=>c.name===prankPenaltyCommand.name&&(c.type||1)===1);
-      commands={ok:inventory.ok,status:inventory.status,names:inventory.names,cityPresent:inventory.names.includes('城市'),registration,marriage,imageGeneration,modelSettings,prankPenalty:{exists:Boolean(prank),schemaMatches:sameCommand(prankPenaltyCommand,prank),deliveryRuntime:PRANK_DELIVERY_RUNTIME,destination:PRANK_DESTINATION}};
+      commands={ok:inventory.ok,status:inventory.status,names:inventory.names,cityPresent:inventory.names.includes('城市'),registration,marriage,imageGeneration,modelSettings,prankPenalty:{exists:Boolean(prank),schemaMatches:sameCommand(prankPenaltyCommand,prank),deliveryRuntime:PRANK_DELIVERY_RUNTIME,channelsByGuild:PRANK_CHANNELS,fallback:'current_channel'}};
     }catch{commands={ok:false,cityPresent:false};}
     let ugc;
     if(new URL(request.url).searchParams.get('ugc')==='1')try{const r=await env.TABLES.get(env.TABLES.idFromName('ugc-global-catalog-v1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'ugcCatalogStatus'})});ugc=await r.json();}catch{ugc={unavailable:true};}
