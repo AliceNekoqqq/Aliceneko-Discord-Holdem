@@ -3,9 +3,9 @@ const clean=value=>String(value||'').replace(/[\x00-\x1f<>@]/g,' ').trim().slice
 
 export function channelReadPlan(text='') {
  const summary=/总结|总结一下|概括|汇总|聊了什么|聊了啥|讨论了什么|聊天回顾|聊天摘要|summari[sz]e|recap/iu.test(text);
- const count=summary?String(text).match(/(?:最近|近|前|过去)\s*(\d{1,6})\s*条/u):null;
- const requested=count?Number(count[1]):summary?100:30;
- return {mode:summary?'summary':'context',requested,limit:Math.max(1,Math.min(300,requested))};
+ const count=summary?String(text).match(/(\d{1,6})\s*条/u):null;
+ const requested=count?Number(count[1]):summary?200:100;
+ return {mode:summary?'summary':'context',requested,limit:Math.max(1,Math.min(500,requested))};
 }
 
 // Read only when addressed, from the triggering channel, before the triggering
@@ -18,7 +18,7 @@ export async function recentChannelMessages(env,message,botId,fetcher=fetch,enab
  let before=String(message.id),remaining=plan.limit;
  const seen=new Set(),rows=[];
  try {
-  for(let page=0;remaining>0&&page<3;page++) {
+  for(let page=0;remaining>0&&page<5;page++) {
    const size=Math.min(100,remaining);
    const response=await fetcher(`https://discord.com/api/v10/channels/${message.channel_id}/messages?limit=${size}&before=${before}`,{headers:{Authorization:'Bot '+env.BOT_TOKEN},signal:AbortSignal.timeout(3000)});
    if(!response.ok)throw Error('history_unavailable');
@@ -35,9 +35,7 @@ export async function recentChannelMessages(env,message,botId,fetcher=fetch,enab
   }
  }catch{result.notice='频道历史读取失败或不完整，可能缺少查看频道/读取消息历史权限；仅能总结已读到的记录。';result.truncated=true;}
  result.fetched=rows.length;
- // Keep the latest records if the prompt budget is exceeded; retain chronological
- // ordering and mark per-message truncation. Attachment filenames are data only.
- let budget=plan.mode==='summary'?24000:6000;
+ // Budget the compact prompt after member keys have been assigned.
  const normalized=rows.sort((a,b)=>BigInt(a.id)<BigInt(b.id)?1:-1).filter(row=>validId(row.author?.id)).map(row=>{
   const raw=String(row.content||'');
   const attachments=(row.attachments||[]).slice(0,4).map(a=>clean(a.filename)).filter(Boolean);
@@ -47,9 +45,7 @@ export async function recentChannelMessages(env,message,botId,fetcher=fetch,enab
   return {id:String(row.id),author:{id:String(row.author.id),nick:clean(row.member?.nick),display:clean(row.author.global_name),username:clean(row.author.username),kind:String(row.author.id)===String(botId)?'this_bot':row.author.bot?'other_bot':'member'},content,...(mentions.length?{mentions}:{}),at:row.timestamp||null,...(ref?.message_id&&(!ref.channel_id||String(ref.channel_id)===String(message.channel_id))?{replyToMessage:String(ref.message_id)}:{}),...(raw.length>1200?{truncated:true}:{})};
  });
  for(const row of normalized){
-  const cost=JSON.stringify(row).length;
-  if(cost>budget){result.truncated=true;break;}
-  result.records.push(row);budget-=cost;
+  result.records.push(row);
   if(row.truncated)result.truncated=true;
  }
  result.records.reverse();

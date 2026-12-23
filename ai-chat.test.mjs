@@ -747,7 +747,7 @@ test("channel memory is off by default, scoped to the current channel, and admin
   });
   const status=await handleAiCommand({CHAT_DB:db},interaction("查看"));
   assert.match(status.data.content,/未开启/);
-  assert.match(status.data.content,/按需读取最近30条/);
+  assert.match(status.data.content,/按需读取最近100条/);
   const denied=await handleAiCommand({CHAT_DB:db},interaction("开启"));
   assert.match(denied.data.content,/管理服务器/);
   assert.equal(db.state.channelMemory.size,0);
