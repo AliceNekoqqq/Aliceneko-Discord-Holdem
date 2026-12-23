@@ -171,3 +171,24 @@ test('long history reports retained range and resolves replies and mentions afte
  assert.deepEqual(r.records.at(-1)[5],['member_2']);
  assert(JSON.stringify(r.records).length+JSON.stringify(r.speakers).length<=12000);
 });
+
+test('summaries exclude only our recaps before clipping, including legacy replies spanning pages',async()=>{
+ const history=Array.from({length:101},(_,i)=>recentRow(999-i,'3','原话'));
+ history[0]={...recentRow(999,'99','旧版无标题内容'),message_reference:{message_id:'899'}};
+ history[100]=recentRow(899,'3','<@99> 总结一下');
+ history[1]=recentRow(998,'99','**频道总结**\n'+'长'.repeat(1500));
+ history[2]=recentRow(997,'99','普通回复');
+ history[3]=recentRow(996,'2','**频道总结**\n成员自己的总结');
+ history[4]={...recentRow(995,'99','更早的回复'),referenced_message:recentRow(122,'1','概括最近100条')};
+ const read=content=>recentChannelMessages({BOT_TOKEN:'test'},{...event,content},'99',async url=>{
+   const q=new URL(url).searchParams;
+   return Response.json(history.filter(r=>+r.id<+q.get('before')).slice(0,+q.get('limit')));
+ });
+ const result=await read('总结最近200条');
+ assert.equal(result.fetched,101);assert.equal(result.returned,98);assert.equal(result.skippedSummaries,3);
+ assert.equal(result.truncated,false);assert.equal(result.records.at(-1).content,'普通回复');
+ assert.match(result.records.at(-2).content,/成员自己的总结/);
+ assert(!result.records.some(r=>['999','998','995'].includes(r.id)));
+ const ordinary=await read('再解释一下');
+ assert.equal(ordinary.records.length,100);assert.equal(ordinary.records.at(-1).id,'999');
+});

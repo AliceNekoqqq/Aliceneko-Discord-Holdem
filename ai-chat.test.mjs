@@ -1326,3 +1326,30 @@ test('chat retry edits the same notice, rejects duplicate clicks and saves only 
   gateway.retryMention(second);gateway.onGuildMessage(source);await Promise.all(tasks);
   assert.equal(models.length,3);assert.equal(db.state.history.length,2);
 });
+
+test('a second summary cannot recover the first through Discord, reply references or saved turns',async t=>{
+ const db=fakeDb(),posts=[],prompts=[];
+ db.state.channelMemory.set('877:878',1);
+ const message={guild_id:'877',channel_id:'878',author:{id:'11'},content:'<@99> 总结最近100条'};
+ const rows=[{...message,id:'901',content:'成员原话苹果梨子'}];
+ t.mock.method(globalThis,'fetch',async(url,o={})=>{
+  if(url.includes('generativelanguage')){
+   prompts.push(o.body);
+   return Response.json({candidates:[{content:{parts:[{text:prompts.length===1?'首轮摘要独有内容。':'新一轮完成。'}]}}]});
+  }
+  if(url.includes('&before='))return Response.json(rows);
+  if(url.endsWith('/messages')&&o.method==='POST')posts.push(JSON.parse(o.body));
+  return Response.json({});
+ });
+ const env={BOT_TOKEN:'test',GEMINI_API_KEY:'test',CHAT_DB:db,AI_REQUEST_LOG_ENABLED:'false'};
+ await replyToMention(env,{...message,id:'902'},'99');
+ assert.match(posts[0].content,/^\*\*频道总结\*\*/);
+ assert(db.state.history.some(x=>x.content.includes('首轮摘要独有内容')));
+ assert(db.state.channelHistory.some(x=>x.content.includes('首轮摘要独有内容')));
+ const previous={id:'903',channel_id:'878',author:{id:'99',bot:true},content:posts[0].content};
+ rows.unshift(previous);
+ await replyToMention(env,{...message,id:'904',message_reference:{message_id:'903'},referenced_message:previous},'99');
+ assert.equal(prompts.length,2);assert.match(prompts[1],/成员原话苹果梨子/);
+ assert.doesNotMatch(prompts[1],/首轮摘要独有内容/);
+ assert.equal(posts.length,2);
+});

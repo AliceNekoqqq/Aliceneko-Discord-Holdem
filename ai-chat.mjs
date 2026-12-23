@@ -15,6 +15,7 @@ import {tavernRequest} from './tavern-service.mjs';
 import {imageCommandGroup,handleImageCommand,IMAGE_INSTRUCTION,ARTIST_NOTE_INSTRUCTION,decodeImageReply,isUnconfirmedImageReply,isExplicitImageRequest,isImageCancellation,imageRpc} from './novelai.mjs';
 import {IMAGE_APPEARANCE_INSTRUCTION,imageAppearanceTarget,imageAppearanceTargets,sisterImageTargets,resolveAppearanceSubjects,readAppearanceModelOutput} from './novelai-appearance.mjs';
 import {BOT_CAPABILITY_INDEX, getBotKnowledge} from "./bot-knowledge.mjs";
+import {channelReadPlan,SUMMARY_HEADER} from './channel-recent-messages.mjs';
 import {discordChatContext} from './discord-chat-context.mjs';
 import {liveContext, readLongMemory, readSharedLongMemory, memoryChanges, applyMemoryChanges, longMemoryContext, sharedLongMemoryContext} from './chat-enrichment.mjs';
 
@@ -868,6 +869,7 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
   let memoryOn = true;
   let history = [];
   let longMemory=[];
+  const summarizing=channelReadPlan(message.content).mode==='summary';
   const changes=memoryChanges(content);
   let channelMemoryOn = false;
   let channelRecentOn = true;
@@ -903,9 +905,9 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
       const channelSetting=await channelMemorySetting(db,guildId,channelId);
       channelMemoryOn=Number(channelSetting?.enabled)===1;
       channelRecentOn=channelSetting?.enabled!==0;
-      if (memoryOn) history = await getHistory(db,guildId,userId);
+      if (memoryOn&&!summarizing) history = await getHistory(db,guildId,userId);
       if (memoryOn) longMemory=await readLongMemory(db,guildId,userId);
-      if (channelMemoryOn) channelHistory=await getChannelHistory(db,guildId,channelId);
+      if (channelMemoryOn&&!summarizing) channelHistory=await getChannelHistory(db,guildId,channelId);
     } catch {
       db = null;
       memoryOn = false;
@@ -936,6 +938,14 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
     history=[];
     channelHistory=(memoryOn?city.recent.filter(r=>channelMemoryOn||r.speakerId===userId||r.replyTo===userId):[]).map(r=>({id:r.id,user_id:r.speakerId==='bot'?r.replyTo:r.speakerId,role:r.speakerId==='bot'?'model':'user',content:r.content,speaker_name:r.name,created_at:r.at}));
   }
+  if(summarizing){
+    // Only the filtered channel window is evidence. Saved turns and quoted bot replies
+    // can contain the same summary even after it has fallen out of the Discord window.
+    history=[];channelHistory=[];
+    if(discordContext.reference?.author?.id===botId){
+      discordContext.reference=null;discordContext.replyReference=null;
+    }
+  }
   const prepared=prepareChatContext(history,channelHistory,message,discordContext,sharedMemory);
   history=prepared.history;
   history.push({role:"user",parts:[{text:currentUserText},...imageParts]});
@@ -961,6 +971,7 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
     if(prepared.channelConversation)runtimeData.channelConversation=prepared.channelConversation;
     if(prepared.discord?.recentMessages)prepared.discord.recentMessages=compactRecent(prepared.discord.recentMessages);
     if(Object.keys(prepared.discord||{}).length)runtimeData.discord=JSON.parse(redactDeveloperDiscordIdFromPrompt(JSON.stringify(prepared.discord),env));
+    if(summarizing)runtimeData.summaryScope='只总结 discord.recentMessages.records 中的原始聊天。已跳过自己之前的总结，不复述或推断旧总结。没有可用记录就说明情况。按 returned 说明条数，标题由程序添加。';
     if(runtimeData.discord?.replyReference)runtimeData.replyReference=runtimeData.discord.replyReference;
     if(discordContext.reference)last.parts.push(...discordImageParts(discordContext.reference).slice(0,4-imageParts.length));
     runtimeData.timeAndSearch=await liveContext(currentUserText);
@@ -1050,6 +1061,9 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
   }
   try {
     if(flowerHere&&!packetIntent)responseText=`🌷 **${FLOWER_COPY.npc.name} · 花店**\n`+responseText;
+    if(summarizing&&generated&&!imageRequested&&!orderIntent&&!packetIntent&&!flowerIntent&&responseText&&!responseText.startsWith(SUMMARY_HEADER)){
+      responseText=SUMMARY_HEADER+'\n'+responseText;
+    }
     await sendChannelReply(env,message,packet?.error?(responseText||packet.error):responseText,packet,orderDraft,flowerDraft,{retryMessageId,canRetry});
     console.info("ai_reply_sent",{messageId:message.id,channelId});
     if(city&&memoryOn&&generated&&responseText)try{

@@ -8,6 +8,23 @@ export function channelReadPlan(text='') {
  return {mode:summary?'summary':'context',requested,limit:Math.max(1,Math.min(500,requested))};
 }
 
+export const SUMMARY_HEADER='**频道总结**';
+
+// Older replies predate the header. Match their parent request even across page boundaries.
+function omitSummaries(rows,botId,result){
+ const byId=new Map(rows.map(row=>[String(row.id),row]));
+ const keep=rows.filter(row=>{
+  if(String(row.author?.id)!==String(botId))return true;
+  const text=String(row.content||'').trimStart();
+  if(text.startsWith(SUMMARY_HEADER))return false;
+  const parent=row.referenced_message||byId.get(String(row.message_reference?.message_id));
+  if(parent?.content)return channelReadPlan(parent.content).mode!=='summary';
+  return !/^(?:[>#*\s📋📝【]*)(?:本频道|频道|群聊|聊天记录|聊天)(?:聊天)?(?:总结|摘要|回顾)(?:[】*：:\s]|$)/u.test(text);
+ });
+ result.skippedSummaries=rows.length-keep.length;
+ return keep;
+}
+
 // Read only when addressed, from the triggering channel, before the triggering
 // message. No passive ingestion, text cache, persisted archive, or extra model call.
 export async function recentChannelMessages(env,message,botId,fetcher=fetch,enabled=true) {
@@ -36,7 +53,8 @@ export async function recentChannelMessages(env,message,botId,fetcher=fetch,enab
  }catch{result.notice='频道历史读取失败或不完整，可能缺少查看频道/读取消息历史权限；仅能总结已读到的记录。';result.truncated=true;}
  result.fetched=rows.length;
  // Budget the compact prompt after member keys have been assigned.
- const normalized=rows.sort((a,b)=>BigInt(a.id)<BigInt(b.id)?1:-1).filter(row=>validId(row.author?.id)).map(row=>{
+ const source=plan.mode==='summary'?omitSummaries(rows,botId,result):rows;
+ const normalized=source.sort((a,b)=>BigInt(a.id)<BigInt(b.id)?1:-1).filter(row=>validId(row.author?.id)).map(row=>{
   const raw=String(row.content||'');
   const attachments=(row.attachments||[]).slice(0,4).map(a=>clean(a.filename)).filter(Boolean);
   const content=raw.slice(0,1200)+(attachments.length?`\n[附件：${attachments.join('、')}；未读取附件内容]`:'')||'[无可读取正文；不能猜测图片、嵌入卡片或语音内容]';
