@@ -11,7 +11,7 @@ export const devilCommand=definition('恶魔轮盘','双人弹巢与九种道具
 const renameRule='死斗和恶魔轮盘的改名惩罚可以相互覆盖。以最后一次改名重新计时，到期恢复最初的昵称。';
 export const HELP={
  duel:'⚔️ **死斗**\n`/死斗 等待对手` 公开招募；`/死斗 发起挑战 玩家` 点名约战。邀请 1 分钟过期。\n双方在私密面板选择石头、剪刀或布，出拳后不能改。每轮 30 秒，先赢 2 轮获胜；最多 7 轮，平局也占一轮。仅一人超时则另一人得分；双方均超时则取消。\n胜者有 30 秒选择禁言 3 分钟或改名 5 分钟；不选自动禁言。选择改名后有 60 秒提交昵称，逾期放弃。'+renameRule+'机器人权限不足会明确提示。应战代表同意惩罚。',
- devil_roulette:'🔫 **恶魔轮盘**\n`/恶魔轮盘 等待对手` 公开招募；`/恶魔轮盘 发起挑战 玩家` 点名约战。邀请 2 分钟过期。\n双方各 4 点生命，共用随机实弹/空弹枪膛。向自己打出空弹可继续行动；实弹通常造成 1 点伤害，手锯增至 2 点。每回合 60 秒，另有 2 秒宽限，超时自动向对手开枪。空仓重新装填、补发道具并交替先手。\n九种道具：放大镜、香烟、啤酒、手锯、手铐、手机、逆转器、肾上腺素、过期药。双方道具和数量互相可见，探弹情报仅自己可见。生命高于 2 点时可确认认输。\n正常落败接受禁言 5 分钟或改名 10 分钟；认输为 3/7 分钟。'+renameRule+'胜者 60 秒不选自动禁言 5 分钟。应战代表同意惩罚。'
+ devil_roulette:'🔫 **恶魔轮盘**\n`/恶魔轮盘 等待对手` 公开招募；`/恶魔轮盘 发起挑战 玩家` 点名约战。邀请 2 分钟过期。\n双方各 4 点生命，共用随机实弹/空弹枪膛。向自己打出空弹可继续行动；实弹通常造成 1 点伤害，手锯增至 2 点。每回合 60 秒，另有 2 秒宽限，超时自动向对手开枪。空仓重新装填、补发道具并交替先手。\n九种道具：放大镜、香烟、啤酒、手锯、手铐、手机、逆转器、肾上腺素、过期药。双方道具和数量互相可见，探弹情报仅自己可见。满血时也能用肾上腺素偷走并消耗对手的香烟，不回血。生命高于 2 点时可确认认输。\n正常落败接受禁言 5 分钟或改名 10 分钟；认输为 3/7 分钟。'+renameRule+'胜者 60 秒不选自动禁言 5 分钟。应战代表同意惩罚。'
 };
 export const help=type=>`${HELP[type]}\n\n改编自 ESSEX-CV9/ManageBot，AGPL-3.0。源代码：${SOURCE}`;
 export const key=(t,action)=>`dr:${t.epoch}:${t.version}:${action}`;
@@ -84,7 +84,7 @@ export function panel(t,id,notice='',details=false){
    rows.push(row(button(t,`p~${id}~shoot_opponent`,'🔫 向对手开枪',4),button(t,`p~${id}~shoot_self`,'向自己开枪 · 空弹续行动',2)));
    const usable=owned.filter(k=>k!=='adrenaline');
    for(let n=0;n<usable.length;n+=5)rows.push(row(...usable.slice(n,n+5).map(k=>button(t,`p~${id}~${k}`,`${ITEM_DEFS[k].emoji} ${ITEM_DEFS[k].name}${s.items[id].filter(x=>x===k).length>1?' ×'+s.items[id].filter(x=>x===k).length:''}`,['cigarette','medicine'].includes(k)?3:2,!s.canUseItem(id,k)))));
-   if(s.canUseItem(id,'adrenaline'))rows.push(row({type:3,custom_id:key(t,`p~${id}~adrenaline`),placeholder:'肾上腺素：偷取并立即使用',min_values:1,max_values:1,options:s._stealableItems(id).map(k=>({label:ITEM_DEFS[k].name,value:k,description:ITEM_DEFS[k].description.slice(0,100)}))}));
+   if(s.canUseItem(id,'adrenaline'))rows.push(row({type:3,custom_id:key(t,`p~${id}~adrenaline`),placeholder:'肾上腺素：偷取并立即使用',min_values:1,max_values:1,options:s._stealableItems(id).map(k=>({label:ITEM_DEFS[k].name,value:k,description:k==='cigarette'&&s.hp[id]>=GAME_CONFIG.hp?'你已满血。消耗你的肾上腺素和对手的一支香烟，不回血。':ITEM_DEFS[k].description.slice(0,100)}))}));
    else if(owned.includes('adrenaline'))rows.push(row(button(t,`p~${id}~adrenaline`,'💉 肾上腺素（无可用目标）',2,true)));
   }
   rows.push(row(button(t,`p~${id}~panel`,'刷新'),button(t,`p~${id}~details`,'道具详情'),...(s.hp[id]>2?[button(t,`p~${id}~surrender`,'认输',4)]:[])));

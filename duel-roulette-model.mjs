@@ -56,6 +56,7 @@ export function shootOrItem(t,id,action,stealKey=null,now=Date.now(),timeout=fal
  let line;
  if(action.startsWith('shoot_'))line=`${who} 向${action==='shoot_self'?'自己':'对手'}开枪：${result.hit?`实弹，${result.damage} 点伤害`:'空弹'}`;
  else line=`${who} 使用 ${ITEM_DEFS[action]?.name||action}${result.stolenKey?`，偷取 ${ITEM_DEFS[result.stolenKey].name}`:''}${result.healed?`，回复 ${result.healed} 点生命`:''}${result.lostHp?`，失去 ${result.lostHp} 点生命`:''}${result.ejected?`，弹出${result.ejectedLive?'实弹':'空弹'}`:''}`;
+ if(result.stolenKey==='cigarette'&&result.fullHp)line+='，生命已满，香烟已消耗，未回血';
  // Private shell intelligence must never enter the public log.
  push(t,line);if(result.reloaded)push(t,'空仓重新装填，补发道具并交替先手。');
  if(result.gameEnded)settle(t,result.gameWinnerId,'对手生命归零',now);

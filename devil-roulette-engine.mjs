@@ -27,7 +27,7 @@ const ITEM_DEFS = Object.freeze({
     handcuffs: { key: 'handcuffs', emoji: '🔗', name: '手铐', description: '让对手下一回合无法行动。' },
     phone: { key: 'phone', emoji: '📱', name: '手机', description: '预知往后某一发是什么弹（相对当前弹位）。' },
     inverter: { key: 'inverter', emoji: '🔄', name: '逆转器', description: '把当前膛内子弹翻转为相反类型。' },
-    adrenaline: { key: 'adrenaline', emoji: '💉', name: '肾上腺素', description: '偷取对手一件道具并立即使用。' },
+    adrenaline: { key: 'adrenaline', emoji: '💉', name: '肾上腺素', description: '偷取对手一件道具并立即使用。满血时也能偷香烟，消耗后不回血。' },
     medicine: { key: 'medicine', emoji: '💊', name: '过期药', description: '40% 回复 2 点生命，否则失去 1 点。' },
 });
 
@@ -408,7 +408,10 @@ class DevilState {
     _stealableItems(userId) {
         const opponent = this.other(userId);
         // 去重：对手持有重复道具时，肾上腺素选择菜单的 option value 必须唯一（否则 Discord 400）。
-        return [...new Set(this.items[opponent].filter(item => item !== 'adrenaline' && !this.itemUnavailableReason(userId, item)))];
+        // 满血时仍可消耗对手的香烟，自己持有的香烟仍需受伤后才能用。
+        return [...new Set(this.items[opponent].filter(item =>
+            item === 'cigarette' || (item !== 'adrenaline' && !this.itemUnavailableReason(userId, item))
+        ))];
     }
 
     _smartStealChoice(userId, stealable) {

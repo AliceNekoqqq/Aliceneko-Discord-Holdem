@@ -49,6 +49,24 @@ test('all roulette item menus fit Discord component constraints',()=>{
 });
 const host=()=>{const st=storage();return {ctx:{storage:st},env:{BOT_TOKEN:'test'},boards:{async queue(){},async flush(){}},async armAlarm(){},async syncBoard(){}};};
 const interaction=(t,action,user='1',privateMessage=false)=>({id:crypto.randomUUID(),type:3,guild_id:'3',channel_id:'2',member:{user:{id:user},permissions:'0'},message:{id:'100',flags:privateMessage?64:0},data:{custom_id:key(t,action)}});
+for(const hp of [3,4])test(`adrenaline steals and consumes a cigarette at ${hp} HP through the private menu`,async()=>{
+ const h=host(),c=new DuelRouletteController(h),t=started('devil_roulette');
+ t.messageId='100';t.turn=t.state.turnPlayerId='1';t.state.hp['1']=hp;
+ t.state.items={'1':['adrenaline','cigarette'],'4':['cigarette']};
+ await h.ctx.storage.put('table',t);
+ const controls=panel(t,'1').components.flatMap(row=>row.components);
+ const menu=controls.find(x=>x.custom_id.endsWith('~adrenaline'));
+ assert.deepEqual(menu.options.map(o=>o.value),['cigarette']);
+ assert.match(menu.options[0].description,hp===4?/满血.*不回血/:/回复 1 点生命/);
+ if(hp===4)assert(controls.find(x=>x.custom_id.endsWith('~cigarette')).disabled);
+ const i=interaction(t,'p~1~adrenaline','1',true);
+ i.data={custom_id:menu.custom_id,component_type:3,values:['cigarette']};
+ await c.dispatch({interaction:i},t);
+ const saved=await h.ctx.storage.get('table');
+ assert.deepEqual(saved.state.items,{'1':['cigarette'],'4':[]});
+ assert.equal(saved.state.hp['1'],4);assert.equal(saved.turn,'1');
+ assert.match(saved.log.at(-1),hp===4?/偷取 香烟.*已消耗.*未回血/:/偷取 香烟.*回复 1 点生命/);
+});
 test('controller refuses another user, public copies of private buttons, and old epochs',async()=>{
  const h=host(),c=new DuelRouletteController(h),t=started('devil_roulette');t.messageId='100';t.state.turnPlayerId='1';await h.ctx.storage.put('table',t);
  for(const i of [interaction(t,'p~1~shoot_opponent','4',true),interaction(t,'p~1~shoot_opponent','1',false),{...interaction(t,'p~1~shoot_opponent','1',true),data:{custom_id:'dr:old:0:p~1~shoot_opponent'}}]){

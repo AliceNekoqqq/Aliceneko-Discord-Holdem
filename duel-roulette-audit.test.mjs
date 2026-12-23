@@ -21,11 +21,12 @@ for(const [item,setup,reason] of [
  assert.throws(()=>game.shootOrItem(t,'1',item));assert.deepEqual(t,before);
  const p=panel(t,'1'),b=p.components.flatMap(r=>r.components).find(c=>c.custom_id.endsWith('~'+item));assert(b.disabled);assert(JSON.stringify(p).includes(reason));
 });
-test('adrenaline targets obey the same useful-item guards and rejection never consumes either inventory',()=>{
- const t=started(),s=DevilState.restore(t.state);s.items['1']=['adrenaline'];s.items['4']=['cigarette','phone','handcuffs','saw'];s.pointer=s.shells.length-1;s.sawArmed=true;t.state=s.serialize();
+test('adrenaline blocks full-health medicine and other unusable targets and rejection never consumes either inventory',()=>{
+ const t=started(),s=DevilState.restore(t.state);s.items['1']=['adrenaline'];s.items['4']=['medicine','phone','handcuffs','saw'];s.pointer=s.shells.length-1;s.sawArmed=true;t.state=s.serialize();
  assert.deepEqual(s._stealableItems('1'),[]);assert(!s.canUseItem('1','adrenaline'));const before=s.serialize();assert.throws(()=>s.apply('adrenaline','1'));assert.deepEqual(s.serialize(),before);
  for(const k of s.items['4']){const snap=structuredClone(t);assert.throws(()=>game.shootOrItem(t,'1','adrenaline',k));assert.deepEqual(t,snap);}
- s.hp['1']=3;assert.deepEqual(s._stealableItems('1'),['cigarette']);s.apply('adrenaline','1',{stealKey:'cigarette'});assert.equal(s.hp['1'],4);assert.equal(s.items['1'].length,0);assert(!s.items['4'].includes('cigarette'));
+ s.hp['1']=3;assert.deepEqual(s._stealableItems('1'),['medicine']);
+ s.items['4'][0]='cigarette';assert.deepEqual(s._stealableItems('1'),['cigarette']);s.apply('adrenaline','1',{stealKey:'cigarette'});assert.equal(s.hp['1'],4);assert.equal(s.items['1'].length,0);assert(!s.items['4'].includes('cigarette'));
 });
 test('private roulette dashboard is complete, bounded and conceals inverter counts without leaking opponent intel',()=>{
  const t=started();t.state.knownShells['4']={3:true};t.state.items['1']=['beer','beer','phone','adrenaline'];t.state.items['4']=['medicine'];t.state.inverterObscured=true;
