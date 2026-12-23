@@ -1,3 +1,4 @@
+import {redBeanVoicePost} from './chat-voice.mjs';
 import {chatRetryButtons} from './chat-retry.mjs';
 import {HONGXIAODOU_PROMPT_PREFIX} from './hongxiaodou-prompt-prefix.mjs';
 import {configuredTextModel,resolveModelRuntime,validTextModel} from './ai-model-settings.mjs';
@@ -678,6 +679,7 @@ async function sendChannelReply(env, message, content, packet=null,orderDraft=nu
       ...(packet?.id?{...packetCard(packet),nonce:message.id,enforce_nonce:true}:{}),
       ...(retryMessageId?{components:[]}:{message_reference:{message_id:message.id,fail_if_not_exists:false}}),
       ...(canRetry?{components:chatRetryButtons(message)}:{}),
+      ...(!retryMessageId&&env.AZURE_SPEECH_KEY?{nonce:message.id,enforce_nonce:true}:{}),
       allowed_mentions:{parse:[]}
     }),
     signal:AbortSignal.timeout(8000)
@@ -1032,6 +1034,7 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
       }
       responseText=parsed.reply;
       if(parsed.image)try{
+        imageRequested=true;
         const appearanceSubjects=resolveAppearanceSubjects(parsed.image,appearanceTargets);
         const result=await imageRpc(env,{action:'绘制',user:userId,channel:channelId,id:String(message.id),reference:String(message.id),prompt:parsed.image.prompt,artistNote:parsed.image.artistNote,params:parsed.image.parameters,...(appearanceSubjects.length?{guild:guildId,appearanceSubjects}:{})});
         responseText=result.notice;
@@ -1064,7 +1067,9 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
     if(summarizing&&generated&&!imageRequested&&!orderIntent&&!packetIntent&&!flowerIntent&&responseText&&!responseText.startsWith(SUMMARY_HEADER)){
       responseText=SUMMARY_HEADER+'\n'+responseText;
     }
-    await sendChannelReply(env,message,packet?.error?(responseText||packet.error):responseText,packet,orderDraft,flowerDraft,{retryMessageId,canRetry});
+    const voiceEligible=generated&&!flowerHere&&!summarizing&&!imageRequested&&!orderIntent&&!packetIntent&&!flowerIntent&&!retryMessageId&&!canRetry;
+    const voiced=voiceEligible&&await redBeanVoicePost(env,message,responseText);
+    if(!voiced)await sendChannelReply(env,message,packet?.error?(responseText||packet.error):responseText,packet,orderDraft,flowerDraft,{retryMessageId,canRetry});
     console.info("ai_reply_sent",{messageId:message.id,channelId});
     if(city&&memoryOn&&generated&&responseText)try{
       await cityRequest(env,guildId,{action:'context',channel:channelId,parent:city.place.channelId,user:userId,message:{id:message.id,name:messageSpeakerName(message),content:memoryUserText}});
