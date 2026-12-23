@@ -1,3 +1,4 @@
+import {chatRetryButtons} from './chat-retry.mjs';
 import {HONGXIAODOU_PROMPT_PREFIX} from './hongxiaodou-prompt-prefix.mjs';
 import {configuredTextModel,resolveModelRuntime,validTextModel} from './ai-model-settings.mjs';
 import {modelSettingsCommand} from './ai-model-settings-ui.mjs';
@@ -663,18 +664,19 @@ export function startTypingIndicator(env, channelId, fetcher = fetch) {
   };
 }
 
-async function sendChannelReply(env, message, content, packet=null,orderDraft=null,flowerDraft=null) {
+async function sendChannelReply(env, message, content, packet=null,orderDraft=null,flowerDraft=null,{retryMessageId,canRetry}={}) {
   if(packet?.id&&JSON.parse(packet.parts||'[]').includes(0)&&/掺|💩|屎|便便|恶作剧|改名|昵称|0\s*(?:币|酒馆币)|零币|十分钟|10分钟/.test(String(content)))content='来拆红包吧。';
   const orderCard=orderDraft?draftData(orderDraft,String(message.author.id),String(message.guild_id),true):null;
-  const response = await fetch("https://discord.com/api/v10/channels/" + message.channel_id + "/messages",{
-    method:"POST",
+  const response = await fetch("https://discord.com/api/v10/channels/" + message.channel_id + "/messages" + (retryMessageId?"/"+retryMessageId:""),{
+    method:retryMessageId?"PATCH":"POST",
     headers:{Authorization:"Bot " + env.BOT_TOKEN,"Content-Type":"application/json"},
     body:JSON.stringify({
       content:orderCard?clamp((content?content+'\n\n':'')+orderCard.content,2000):clamp(content,MAX_REPLY_CHARS),
       ...(flowerDraft?{components:flowerReviewComponents(message.guild_id,message.author.id,flowerDraft),nonce:message.id,enforce_nonce:true}:{}),
       ...(orderCard?{embeds:orderCard.embeds,components:orderCard.components,nonce:message.id,enforce_nonce:true}:{}),
       ...(packet?.id?{...packetCard(packet),nonce:message.id,enforce_nonce:true}:{}),
-      message_reference:{message_id:message.id,fail_if_not_exists:false},
+      ...(retryMessageId?{components:[]}:{message_reference:{message_id:message.id,fail_if_not_exists:false}}),
+      ...(canRetry?{components:chatRetryButtons(message)}:{}),
       allowed_mentions:{parse:[]}
     }),
     signal:AbortSignal.timeout(8000)
@@ -831,7 +833,7 @@ export async function tavernRuntimeData(env,guild,id,channel,name=null) {
   return data;
 }
 
-export async function replyToMention(env, message, botId) {
+export async function replyToMention(env, message, botId, retryMessageId=null) {
   let db = env.CHAT_DB;
   const guildId = String(message.guild_id || "");
   const userId = String(message.author?.id || "");
@@ -847,12 +849,13 @@ export async function replyToMention(env, message, botId) {
   let config = {};
 
   let city=null,cityFailed=false;try{city=await cityChatContext(env,message);}catch{cityFailed=true;console.warn('city_context_unavailable',{channelId});}
-  const packetIntent=redPacketIntent(message,botId);
+  // A manual retry may regenerate text only, even if channel settings have changed.
+  const packetIntent=!retryMessageId&&redPacketIntent(message,botId);
   const flowerHere=city?.place.kind==='flower';
-  const flowerIntent=flowerHere&&city.place.open!==false&&!packetIntent&&/买|要|来|送|赠/.test(content)&&FLOWERS.some(f=>content.includes(f.name.replace('花束','')));
+  const flowerIntent=!retryMessageId&&flowerHere&&city.place.open!==false&&!packetIntent&&/买|要|来|送|赠/.test(content)&&FLOWERS.some(f=>content.includes(f.name.replace('花束','')));
   const tavernHere=!cityFailed&&(!city||city.place.kind==='tavern');
-  const orderIntent=tavernHere&&!packetIntent&&Boolean(env.TABLES)&&isTavernOrderTurn(content);
-  if(tavernHere&&!packetIntent&&!orderIntent&&await handleNaturalTavern(env,message,content))return true;
+  const orderIntent=!retryMessageId&&tavernHere&&!packetIntent&&Boolean(env.TABLES)&&isTavernOrderTurn(content);
+  if(!retryMessageId&&tavernHere&&!packetIntent&&!orderIntent&&await handleNaturalTavern(env,message,content))return true;
 
   if (!env.GEMINI_API_KEY&&!env.AI_MODEL_SETTINGS_KEY) {
     console.warn("ai_reply_failed",{reason:"missing_gemini_key"});
@@ -861,13 +864,15 @@ export async function replyToMention(env, message, botId) {
 
   if (db) {
     try {
-      const inserted = await db.prepare("INSERT OR IGNORE INTO ai_processed_messages (message_id, created_at) VALUES (?, ?)")
-        .bind(String(message.id),Date.now()).run();
-      if (inserted.meta?.changes === 0) return false;
-      await db.prepare("DELETE FROM ai_processed_messages WHERE created_at < ?").bind(Date.now()-7*86400000).run();
+      if(!retryMessageId){
+        const inserted = await db.prepare("INSERT OR IGNORE INTO ai_processed_messages (message_id, created_at) VALUES (?, ?)")
+          .bind(String(message.id),Date.now()).run();
+        if (inserted.meta?.changes === 0) return false;
+        await db.prepare("DELETE FROM ai_processed_messages WHERE created_at < ?").bind(Date.now()-7*86400000).run();
+      }
       const setting = await memberSetting(db,guildId,userId);
       memoryOn = setting?.memory_enabled !== 0;
-      if(changes.some(change=>change.delete))await applyMemoryChanges(db,guildId,userId,changes.filter(change=>change.delete));
+      if(!retryMessageId&&changes.some(change=>change.delete))await applyMemoryChanges(db,guildId,userId,changes.filter(change=>change.delete));
       config = await guildConfig(db,guildId);
       const channelSetting=await channelMemorySetting(db,guildId,channelId);
       channelMemoryOn=Number(channelSetting?.enabled)===1;
@@ -889,7 +894,7 @@ export async function replyToMention(env, message, botId) {
   let relationship=null,relationshipSuggestion=null;
   if(db&&memoryOn&&!flowerHere)relationship=await readRelationship(db,guildId,userId);
   let packet=null,orderDraft=null,flowerDraft=null;
-  const imageEnabled=Boolean(env.NOVELAI_API_KEY&&env.TABLES&&!flowerHere&&!packetIntent&&!orderIntent);
+  const imageEnabled=!retryMessageId&&Boolean(env.NOVELAI_API_KEY&&env.TABLES&&!flowerHere&&!packetIntent&&!orderIntent);
   const explicitImageRequest=imageEnabled&&isExplicitImageRequest(content);
   let imageRequested=explicitImageRequest&&!isImageCancellation(content);
   const imageParts=discordImageParts(message);
@@ -910,7 +915,7 @@ export async function replyToMention(env, message, botId) {
   history.push({role:"user",parts:[{text:currentUserText},...imageParts]});
   const knowledgeContext=[...(prepared.channelConversation?.records||[]).slice(-4).map(row=>row.content),...history.slice(-5).map(item=>(item.parts||[]).map(part=>part.text||"").join(""))].filter(Boolean);
   let responseText;
-  let generated = false;
+  let generated = false, canRetry = false;
   const stopTyping=startTypingIndicator(env,message.channel_id);
   try {
     env=await resolveModelRuntime(env);
@@ -1007,7 +1012,9 @@ export async function replyToMention(env, message, botId) {
     else if(packetIntent){
       packet=await prepareRedPacket(env,message,botId);
       responseText=packet?.error?packet.error:'';
-    }else if(imageEnabled){responseText=loginMissing ? TEXT_MODEL_COOKIE_NOTICE : promptBlocked
+    }else if(env.TABLES||retryMessageId){
+      canRetry=!loginMissing&&!promptBlocked;
+      responseText=loginMissing ? TEXT_MODEL_COOKIE_NOTICE : promptBlocked
       ? '文字模型拦截了这轮聊天请求。'
       : '这轮聊天回复没能生成，请稍后重试。';}
     else return true;
@@ -1016,7 +1023,7 @@ export async function replyToMention(env, message, botId) {
   }
   try {
     if(flowerHere&&!packetIntent)responseText=`🌷 **${FLOWER_COPY.npc.name} · 花店**\n`+responseText;
-    await sendChannelReply(env,message,packet?.error?(responseText||packet.error):responseText,packet,orderDraft,flowerDraft);
+    await sendChannelReply(env,message,packet?.error?(responseText||packet.error):responseText,packet,orderDraft,flowerDraft,{retryMessageId,canRetry});
     console.info("ai_reply_sent",{messageId:message.id,channelId});
     if(city&&memoryOn&&generated&&responseText)try{
       await cityRequest(env,guildId,{action:'context',channel:channelId,parent:city.place.channelId,user:userId,message:{id:message.id,name:messageSpeakerName(message),content:memoryUserText}});

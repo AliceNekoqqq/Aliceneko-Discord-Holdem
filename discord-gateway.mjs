@@ -1,8 +1,9 @@
 import { replyToMention, BOT_CHARACTER_NAME } from "./ai-chat.mjs";
+import {retryChat} from './chat-retry.mjs';
 import {MemberWelcome,WELCOME_TARGET} from './member-welcome.mjs';
 
 // Change this fingerprint when the character prompt changes so cached gateways reconnect.
-export const CHAT_PIPELINE_RUNTIME = 'chat-city2-flower-npc-red2-welcome1-marriage-slash2-channel-recent1-identity3-history-mentions-hongxiaodou-novelai5-character-prefix1-v5-models-image-handoff-appearance-repair2-sisters-cookie-status-model-panel-artist-note2';
+export const CHAT_PIPELINE_RUNTIME = 'chat-city2-flower-npc-red2-welcome1-marriage-slash2-channel-recent1-identity3-history-mentions-hongxiaodou-novelai5-character-prefix1-v5-models-image-handoff-appearance-repair2-sisters-cookie-status-model-panel-artist-note2-chat-retry1';
 const GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
 const GATEWAY_INTENTS = (1 << 0) | (1 << 9); // GUILDS + GUILD_MESSAGES; message content is only used for direct bot mentions.
 export const gatewayIntentsForFlags = flags => GATEWAY_INTENTS | ((Number(flags)&((1<<18)|(1<<19))) ? 1<<15 : 0) | ((Number(flags)&((1<<14)|(1<<15))) ? 1<<1 : 0);
@@ -14,6 +15,7 @@ export class DiscordGateway {
     this.storage = host.ctx.storage;
     this.socket = null;
     this.chatQueues = new Map();
+    this.chatRetries = new Set();
     this.memberWelcome = new MemberWelcome(host);
     this.heartbeatTimer = null;
     this.heartbeatInterval = null;
@@ -228,6 +230,22 @@ export class DiscordGateway {
     const mentioned = (message.mentions || []).some(user => user.id === this.botId) ||
       new RegExp("<@!?" + this.botId + ">").test(String(message.content || ""));
     if (!mentioned) return;
+    this.queueChat(message,()=>replyToMention(this.env,message,this.botId));
+  }
+
+  retryMention(request) {
+    if(this.chatRetries.has(request.notice))return false;
+    this.chatRetries.add(request.notice);
+    const message={guild_id:request.guild,channel_id:request.channel,id:request.source};
+    this.queueChat(message,async()=>{
+      try{
+        await retryChat(this.env,request,(original,bot,notice)=>replyToMention(this.env,original,bot,notice));
+      }finally{this.chatRetries.delete(request.notice);}
+    });
+    return true;
+  }
+
+  queueChat(message,run) {
     // A channel is the conversation boundary: keep different speakers in one
     // guild/channel in arrival order so each sees the prior completed reply.
     const key = [message.guild_id,message.channel_id].map(String).join(":");
@@ -237,7 +255,7 @@ export class DiscordGateway {
     const previous = this.chatQueues.get(key) || Promise.resolve();
     const next = previous.catch(() => {}).then(() => {
       console.info("ai_chat_started",{...diagnostic,queueWaitMs:Date.now()-queuedAt});
-      return replyToMention(this.env,message,this.botId);
+      return run();
     });
     const tracked = next.finally(() => {
       if (this.chatQueues.get(key) === tracked) this.chatQueues.delete(key);

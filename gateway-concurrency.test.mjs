@@ -250,3 +250,22 @@ test('bot rename respects Discord rate limits',async t=>{
  await gateway.ensureBotName(1000);await gateway.ensureBotName(1000000);
  assert.deepEqual(calls,['GET','PATCH']);assert.equal(records.get('botCharacterNameMigration').retryAt,7201000);
 });
+
+test('retry retires a missing, edited or mismatched original without model calls',async t=>{
+  const {retryChat}=await import('./chat-retry.mjs');
+  const request={notice:'24',channel:'20',source:'23',user:'21',bot:'22',button:'test'};
+  const valid={id:'23',channel_id:'20',author:{id:'21'},content:'hello'};
+  let source,edits=0;
+  t.mock.method(globalThis,'fetch',async(url,o)=>{
+    if(o.method==='PATCH'){
+      assert(url.endsWith('/messages/24'));assert.deepEqual(JSON.parse(o.body).components,[]);
+      edits++;return Response.json({});
+    }
+    if(url.endsWith('/messages/24'))return Response.json({author:{id:'22'},message_reference:{message_id:'23'},components:[{components:[{custom_id:'test'}]}]});
+    return source?Response.json(source):new Response('',{status:404});
+  });
+  for(source of [null,{...valid,edited_timestamp:'2026-12-23'},{...valid,author:{id:'42'}},{...valid,channel_id:'88'}]){
+    await retryChat({BOT_TOKEN:'test'},request,()=>assert.fail('unexpected generation'));
+  }
+  assert.equal(edits,4);
+});

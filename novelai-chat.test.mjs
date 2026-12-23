@@ -159,6 +159,7 @@ test('a drawing request that fails before any model reply still gets a drawing n
  const f=fixture(t,()=>Response.json({error:{code:'invalid_api_key'}},{status:401}));
  await replyToMention(f.env,{...message,content:'<@99> 我要一张猫咪图'},'99');
  assert.deepEqual(f.posts.map(post=>post.content),['这轮生图需求没有整理成功，未提交生图。请重试或使用 /ai 生图 绘制。']);
+ assert.equal(f.posts[0].components,undefined);
  assert.equal(f.rpc.filter(entry=>entry.p.action==='绘制').length,0);
 });
 test('a confirmed drawing that fails during refinement still gets a drawing notice',async t=>{

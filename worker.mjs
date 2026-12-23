@@ -42,6 +42,7 @@ import {GhostController} from './ghost-controller.mjs';
 import {GhostService,specialInteraction,finishSpecial,serviceStub} from './ghost-service.mjs';
 import {command as ghostCommand} from './ghost-ui.mjs';
 import {aiCommand,handleAiCommand,commentOnGameTransition,generateGemini,prepareChatContext,generateAppearanceTags} from './ai-chat.mjs';
+import {chatRetryRequest} from './chat-retry.mjs';
 import {CHAT_PIPELINE_RUNTIME,DiscordGateway} from './discord-gateway.mjs';
 import {decodeOrderReply} from './tavern-chat.mjs';
 import {AppEmojis} from './app-emojis.mjs';
@@ -134,6 +135,7 @@ export class PokerTable extends DurableObject {
   }
   async fetch(request){
     const payload=await request.json();
+    if(payload.op==='chatRetry')return json({queued:this.discordGateway.retryMention(payload.request)});
     if(payload.op==='modelSettings'){
       return this.ctx.blockConcurrencyWhile(async()=>{
         try{return json(await dispatchModelSettings(this.ctx.storage,this.env,payload));}
@@ -542,6 +544,14 @@ async function handle(request,env,ctx){
   if(i?.type===1)return json({type:1});
   if(i?.application_id!==env.DISCORD_APPLICATION_ID)return new Response('Wrong application',{status:403});
   if(![2,3,5].includes(i.type)||!/^\d+$/.test(i.channel_id||'')||!/^\d+$/.test(i.guild_id||''))return json(privateReply('请在服务器文字频道内使用。'));
+  if(i.type===3&&i.data?.custom_id?.startsWith('chat-retry:')){
+    let retry;
+    try{retry=chatRetryRequest(i);}catch(error){return json(privateReply(error.message));}
+    const gateway=env.TABLES.get(env.TABLES.idFromName('system-discord-gateway'));
+    const r=await gateway.fetch('https://internal',{method:'POST',body:JSON.stringify({op:'chatRetry',request:retry})});
+    if(!r.ok)return json(privateReply('重试暂时不可用，请稍后再试。'));
+    return json(privateReply((await r.json()).queued?'已提交重试，回复会更新在原提示中。':'这条消息正在重试，请稍等。'));
+  }
   if(isModelSettingsInteraction(i)){
     let request;
     try{request=modelSettingsRequest(env,i);}catch(error){return json(privateReply(error.message));}

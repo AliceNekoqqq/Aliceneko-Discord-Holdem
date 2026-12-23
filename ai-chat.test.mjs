@@ -1277,3 +1277,52 @@ test('renamed sister stays distinct from developer, shop brand and legacy bot na
   assert.ok(!makeSystemInstruction('', 'ugc').includes(HONGXIAODOU_PROMPT_PREFIX));
   assert.ok(!makeSystemInstruction('', 'chat',[], '', '',{cityNPC:true}).includes(HONGXIAODOU_PROMPT_PREFIX));
 });
+
+test('chat retry edits the same notice, rejects duplicate clicks and saves only the successful pair',async t=>{
+  const {DiscordGateway}=await import('./discord-gateway.mjs');
+  const {chatRetryRequest}=await import('./chat-retry.mjs');
+  const db=fakeDb(),tasks=[],models=[],edits=[],rpc=[];
+  const env={CHAT_DB:db,BOT_TOKEN:'test',GEMINI_API_KEY:'test',NOVELAI_API_KEY:'test',AI_REQUEST_LOG_ENABLED:'false',
+    TABLES:{idFromName:n=>n,get:()=>({fetch:async(url,o)=>{rpc.push(JSON.parse(o.body));return Response.json({});}})}};
+  const source={id:'707',guild_id:'700',channel_id:'701',author:{id:'702'},content:'<@703> 这张图是什么？',
+    mentions:[{id:'703'}],attachments:[{content_type:'image/png',url:'https://cdn.discordapp.com/attachments/701/707/a.png'}]};
+  let notice,posts=0;
+  t.mock.method(globalThis,'fetch',async(url,o={})=>{
+    if(url.includes('cdn.discordapp.com'))return new Response(new Uint8Array([1,2]));
+    if(url.includes('generativelanguage')){
+      models.push(JSON.parse(o.body));
+      if(models.length<3)return new Response('',{status:401});
+      return Response.json({candidates:[{content:{parts:[{text:'这是一朵小花。'}]}}]});
+    }
+    if(url.endsWith('/messages')&&o.method==='POST'){
+      posts++;notice={id:'708',author:{id:'703'},channel_id:'701',...JSON.parse(o.body)};return Response.json(notice);
+    }
+    if(url.endsWith('/messages/707'))return Response.json(source);
+    if(url.endsWith('/messages/708')){
+      if(o.method==='PATCH'){edits.push(JSON.parse(o.body));Object.assign(notice,edits.at(-1));}
+      return Response.json(notice);
+    }
+    return Response.json({});
+  });
+  const gateway=new DiscordGateway({env,ctx:{storage:{},waitUntil:p=>tasks.push(p)}});
+  gateway.botId='703';gateway.onGuildMessage(source);await Promise.all(tasks);
+  const click=()=>({type:3,application_id:'703',member:{user:source.author},guild_id:'700',channel_id:'701',
+    message:notice,data:{component_type:2,custom_id:notice.components[0].components[0].custom_id}});
+  assert.equal(notice.components[0].components[0].label,'重试');assert.equal(db.state.history.length,0);
+  assert.throws(()=>chatRetryRequest({...click(),member:{user:{id:'704'}}}),/只有原消息/);
+  assert.throws(()=>chatRetryRequest({...click(),channel_id:'999'}),/失效/);
+  const first=chatRetryRequest(click());assert(first.button.length<=100);
+  assert(gateway.retryMention(first));assert(!gateway.retryMention(first));await Promise.all(tasks);
+  assert.equal(models.length,2);assert.equal(db.state.history.length,0);
+  const second=chatRetryRequest(click());assert.notEqual(first.button,second.button);
+  gateway.retryMention(first);await Promise.all(tasks);assert.equal(models.length,2);
+  gateway.retryMention(second);await Promise.all(tasks);
+  assert.equal(posts,1);assert.equal(edits.length,2);assert.deepEqual(notice.components,[]);
+  assert.equal(notice.content,'这是一朵小花。');assert.deepEqual(edits[1].allowed_mentions,{parse:[]});
+  assert.deepEqual(models[2].contents.at(-1),models[0].contents.at(-1));
+  assert.equal(models[2].contents.at(-1).parts[1].inlineData.mimeType,'image/png');
+  assert.equal(db.state.history.length,2);assert.equal(db.state.history[1].content,notice.content);
+  assert(!rpc.some(p=>p.action==='绘制'));assert.equal(gateway.chatRetries.size,0);
+  gateway.retryMention(second);gateway.onGuildMessage(source);await Promise.all(tasks);
+  assert.equal(models.length,3);assert.equal(db.state.history.length,2);
+});
