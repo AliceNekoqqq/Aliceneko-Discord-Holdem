@@ -27,7 +27,7 @@ export const CHAT_MEMORY_LIMIT = 30;
 export const MAX_PERSONA_CHARS = 5000;
 export const MAX_USER_CHARS = 1800;
 export const MAX_REPLY_CHARS = 1700;
-export const CHAT_MAX_OUTPUT_TOKENS = 1024;
+export const CHAT_MAX_OUTPUT_TOKENS = 4096;
 const APPEARANCE_MODEL = "gemini-3.1-pro-preview";
 const APPEARANCE_MAX_OUTPUT_TOKENS = 8192;
 
@@ -431,7 +431,7 @@ export async function generateGemini(env, contents, context = "chat", fetcher = 
       {role:"user",parts:[{text:CHAT_CONTINUATION_PROMPT}]}
     ];
   }
-  return clampReply(answer);
+  return context==='chat'?normalizeReplySpacing(answer):clampReply(answer);
 }
 
 export async function generateAppearanceTags(env,{tags,history,text}) {
@@ -668,12 +668,25 @@ export function startTypingIndicator(env, channelId, fetcher = fetch) {
 
 async function sendChannelReply(env, message, content, packet=null,orderDraft=null,flowerDraft=null,{retryMessageId,canRetry}={}) {
   if(packet?.id&&JSON.parse(packet.parts||'[]').includes(0)&&/掺|💩|屎|便便|恶作剧|改名|昵称|0\s*(?:币|酒馆币)|零币|十分钟|10分钟/.test(String(content)))content='来拆红包吧。';
+  const chunks=[];
+  if(!packet&&!orderDraft&&!flowerDraft&&!canRetry){
+    let remaining=String(content||'');
+    while(remaining.length>1800){
+      let end=1800;
+      if(/[\uD800-\uDBFF]/.test(remaining[end-1]))end--;
+      const boundary=remaining.lastIndexOf('\n',end-1);
+      if(boundary>=900)end=boundary+1;
+      chunks.push(remaining.slice(0,end));remaining=remaining.slice(end);
+    }
+    chunks.push(remaining);
+    content=chunks.shift();
+  }
   const orderCard=orderDraft?draftData(orderDraft,String(message.author.id),String(message.guild_id),true):null;
   const response = await fetch("https://discord.com/api/v10/channels/" + message.channel_id + "/messages" + (retryMessageId?"/"+retryMessageId:""),{
     method:retryMessageId?"PATCH":"POST",
     headers:{Authorization:"Bot " + env.BOT_TOKEN,"Content-Type":"application/json"},
     body:JSON.stringify({
-      content:orderCard?clamp((content?content+'\n\n':'')+orderCard.content,2000):clamp(content,MAX_REPLY_CHARS),
+      content:orderCard?clamp((content?content+'\n\n':'')+orderCard.content,2000):(!packet&&!orderDraft&&!flowerDraft&&!canRetry?content:clamp(content,MAX_REPLY_CHARS)),
       ...(flowerDraft?{components:flowerReviewComponents(message.guild_id,message.author.id,flowerDraft),nonce:message.id,enforce_nonce:true}:{}),
       ...(orderCard?{embeds:orderCard.embeds,components:orderCard.components,nonce:message.id,enforce_nonce:true}:{}),
       ...(packet?.id?{...packetCard(packet),nonce:message.id,enforce_nonce:true}:{}),
@@ -685,6 +698,13 @@ async function sendChannelReply(env, message, content, packet=null,orderDraft=nu
     signal:AbortSignal.timeout(8000)
   });
   if (!response.ok) {if(packet?.id&&response.status>=400&&response.status<500)await packetRpc(env,message.guild_id,{action:"cancelDelivery",id:packet.id}).catch(()=>{});const error=new Error("discord_reply_failed");error.status=response.status;throw error;}
+  for(const part of chunks){
+    const next=await fetch("https://discord.com/api/v10/channels/"+message.channel_id+"/messages",{
+      method:"POST",headers:{Authorization:"Bot "+env.BOT_TOKEN,"Content-Type":"application/json"},
+      body:JSON.stringify({content:part,allowed_mentions:{parse:[]}}),signal:AbortSignal.timeout(8000)
+    });
+    if(!next.ok){const error=new Error("discord_reply_failed");error.status=next.status;throw error;}
+  }
   if(packet?.id){const sent=await response.json();await packetRpc(env,message.guild_id,{action:'bind',id:packet.id,messageId:sent.id}).catch(()=>{});}
 }
 
