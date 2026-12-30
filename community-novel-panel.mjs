@@ -152,12 +152,24 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
   return base(r.data.content,components);
  }
  if(action==='create')return result(env,i,'创建');
- if(action==='generate')return confirm(i,'确认排队生成下一章？会消耗写作 API 额度。','generate_yes',0);
- if(action==='generate_yes')return result(env,i,'生成');
+ if(action==='generate'){
+  const w=await readNovelWork(db,g,n);if(!w)return base('请先初始化作品。',[back(i,'editor')]);
+  return confirm(i,'确认排队生成第 '+(w.chapter_no+1)+' 章？会消耗写作 API 额度。','generate_yes',w.chapter_no+1);
+ }
+ if(action==='generate_yes'){
+  const w=await readNovelWork(db,g,n);if(!w||w.chapter_no+1!==Number(arg))return base('章节已经变化，请重新确认。',[back(i,'editor')]);
+  return result(env,i,'生成',{'预期章节':Number(arg)});
+ }
  if(action==='approve'||action==='reject')return confirm(i,(action==='approve'?'确认已审阅当前稿件的全部正文、人物授权和剧情档案，批准写入正式存档？':'确认退回此任务？未确定的网络请求可能已计费。')+'\n任务：'+arg,action+'_yes',arg,'draft');
  if(action==='approve_yes'||action==='reject_yes')return result(env,i,action==='approve_yes'?'通过':'退回',{'任务':arg},'draft');
- if(action==='settle')return confirm(i,'确认关闭下一章全部提案并结算？群友将不能继续修改。','settle_yes',0);
- if(action==='settle_yes')return result(env,i,'结算');
+ if(action==='settle'){
+  const w=await readNovelWork(db,g,n);if(!w)return base('请先初始化作品。',[back(i,'editor')]);
+  return confirm(i,'确认关闭第 '+(w.chapter_no+1)+' 章全部提案并结算？群友将不能继续修改。','settle_yes',w.chapter_no+1);
+ }
+ if(action==='settle_yes'){
+  const w=await readNovelWork(db,g,n);if(!w||w.chapter_no+1!==Number(arg))return base('章节已经变化，请重新确认。',[back(i,'editor')]);
+  return result(env,i,'结算',{'预期章节':Number(arg)});
+ }
  if(action==='branch_open')return result(env,i,'主线开启');
  if(action==='branch_close'){
   const w=await readNovelWork(db,g,n),chapter=(w?.chapter_no||0)+1,p=await readBranchPoll(db,g,n,chapter);
