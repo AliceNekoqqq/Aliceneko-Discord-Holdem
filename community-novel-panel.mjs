@@ -42,18 +42,18 @@ async function result(env,i,name,values={},destination='editor'){
 function confirm(i,text,action,arg,destination='editor'){
  return base(text,[row(button(i,'确认',action,arg,4),button(i,'取消',destination))]);
 }
-function modal(i,action,title,fields){
- return {type:9,data:{custom_id:cid(i,action),title,components:fields.map(f=>row({type:4,custom_id:f.id,label:f.label,style:f.style||1,required:f.required!==false,max_length:f.max,...(f.value!==undefined?{value:clip(f.value,f.max)}:{})}))}};
+function modal(i,action,title,fields,arg='0'){
+ return {type:9,data:{custom_id:cid(i,action,arg),title,components:fields.map(f=>row({type:4,custom_id:f.id,label:f.label,style:f.style||1,required:f.required!==false,max_length:f.max,...(f.value!==undefined?{value:clip(f.value,f.max)}:{})}))}};
 }
 const fields=i=>Object.fromEntries((i.data?.components||[]).flatMap(r=>r.components||[]).filter(c=>c.type===4&&typeof c.value==='string').map(c=>[c.custom_id,c.value]));
-function modalFor(i,action){
- if(action==='proposal_form')return modal(i,'proposal_submit','提交剧情提案',[{id:'idea',label:'你希望下一章发生什么？',style:2,max:240}]);
+function modalFor(i,action,arg){
+ if(action==='proposal_form')return validPage(Number(arg))?modal(i,'proposal_submit','第 '+Number(arg)+' 章 · 剧情提案',[{id:'idea',label:'你希望本章发生什么？',style:2,max:240}],arg):null;
  if(action==='npc_form')return modal(i,'npc_submit','申请或修订小说人物卡',[{id:'alias',label:'角色名（首次确认后保持一致）',max:30},{id:'personality',label:'性格与行为倾向',style:2,max:120},{id:'voice',label:'语言风格与口头禅',style:2,max:100},{id:'role',label:'虚构身份及与主角关系',style:2,max:100},{id:'permissions',label:'允许项：搞笑 战败 反派 退场（空=否）',max:40,required:false}]);
  return null;
 }
 export function novelPanelModalResponse(env,i){
  const p=parse(i);if(i.type!==3||!p||!authorized(env,i,p.action))return null;
- return modalFor(i,p.action);
+ return modalFor(i,p.action,p.arg);
 }
 export async function renderNovelPanel(env,i,action='home',arg='0'){
  const editor=canUseNovel(env,i),db=env.CHAT_DB,g=i.guild_id,n='soyo';
@@ -77,8 +77,9 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
   return base('## '+(action==='catalog'?'公开章节目录':'公开奖励图鉴')+'\n'+(text.join('\n\n')||'暂无公开内容。'),[pager(i,action,page,total),nav(i,editor)]);
  }
  if(action==='community'){
+  const w=await readNovelWork(db,g,n),chapter=(w?.chapter_no||0)+1;
   return base('## 共创中心\n下一章由群友一起决定。\n\n主线三选一决定大方向；自定义提案需至少 5 票赞成且赞成率达到 60%。参演需本人确认人物卡。',[
-   row(button(i,'主线投票','branch',0,1),button(i,'剧情提案','proposals',0,1)),row(button(i,'提交提案','proposal_form'),button(i,'我的角色','card'),button(i,'申请参演','npc_form')),nav(i,editor)]);
+   row(button(i,'主线投票','branch',0,1),button(i,'剧情提案','proposals',0,1)),row(button(i,'提交提案','proposal_form',chapter,2,!w),button(i,'我的角色','card'),button(i,'申请参演','npc_form')),nav(i,editor)]);
  }
  if(action==='branch'){
   const w=await readNovelWork(db,g,n),chapter=(w?.chapter_no||0)+1,p=await readBranchPoll(db,g,n,chapter);
@@ -91,10 +92,11 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
   const r=await command(env,i,'主线投票',{'章节':Number(m[1]),'选择':Number(m[2])});
   const next=await renderNovelPanel(env,i,'branch');return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
  }
+ if(action==='proposal_form')return base('提案表单入口已过期，请重新打开。',[back(i,'proposals')]);
  if(action==='proposals'){
   const w=await readNovelWork(db,g,n),chapter=(w?.chapter_no||0)+1,items=await listNovelProposals(db,g,n,chapter);
   const components=[];if(items.length)components.push(select(i,'proposal_pick',items.map(p=>option(p.idea,p.id,p.status+' · '+p.yes_count+' 赞成 / '+p.no_count+' 反对')),'选择提案查看及投票'));
-  components.push(row(button(i,'提交提案','proposal_form',0,1),button(i,'刷新','proposals'),button(i,'返回共创','community')));
+  components.push(row(button(i,'提交提案','proposal_form',chapter,1,!w),button(i,'刷新','proposals'),button(i,'返回共创','community')));
   return base('## 第 '+chapter+' 章 · 群友提案\n'+(items.map(p=>'**'+safe(p.idea,100)+'**\n'+p.status+' · 赞成 '+p.yes_count+' / 反对 '+p.no_count).join('\n\n')||'暂无提案。'),components);
  }
  if(action==='proposal_pick'||action==='proposal_view'){
@@ -201,7 +203,11 @@ export async function handleNovelPanelInteraction(env,i){
  try{
   if(i.type===5){
    const v=fields(i);
-   if(p.action==='proposal_submit')return result(env,i,'提案',{'内容':v.idea},'proposals');
+   if(p.action==='proposal_submit'){
+    const chapter=Number(p.arg),w=await readNovelWork(env.CHAT_DB,i.guild_id,'soyo');
+    if(!validPage(chapter)||!w||w.chapter_no+1!==chapter)return base('提案轮次已变化，请重新打开表单。',[back(i,'proposals')]);
+    return result(env,i,'提案',{'内容':v.idea,'预期章节':chapter},'proposals');
+   }
    if(p.action==='npc_submit'){
     const allowed=['搞笑','战败','反派','退场'],tokens=(v.permissions||'').trim().split(/[\s,，、]+/).filter(Boolean);
     if(tokens.some(t=>!allowed.includes(t)))return base('演绎许可只能填写：搞笑、战败、反派、退场。留空表示全部不允许。',[back(i,'card')]);
@@ -215,3 +221,4 @@ export async function handleNovelPanelInteraction(env,i){
   return await renderNovelPanel(env,i,p.action,p.arg);
  }catch(e){return base('操作未完成，请返回后重试。错误：'+(/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e?.message)?e.message:'novel_panel_failed'),[back(i)]);}
 }
+
