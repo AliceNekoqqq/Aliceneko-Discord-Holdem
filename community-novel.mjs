@@ -4,7 +4,7 @@ import {WRITING_SCHEMA} from './gemini-writing-jobs.mjs';
 
 const SCHEMA=[
  "CREATE TABLE IF NOT EXISTS community_novels(guild_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,bible TEXT NOT NULL,canon TEXT NOT NULL,chapter_no INTEGER NOT NULL DEFAULT 0,pending_job TEXT,PRIMARY KEY(guild_id,id))",
- "CREATE TABLE IF NOT EXISTS community_novel_chapters(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,job_id TEXT NOT NULL UNIQUE,title TEXT NOT NULL,body TEXT NOT NULL,canon TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(guild_id,novel_id,chapter_no))"
+ "CREATE TABLE IF NOT EXISTS community_novel_chapters(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,job_id TEXT NOT NULL UNIQUE,title TEXT NOT NULL,body TEXT NOT NULL,canon TEXT NOT NULL,preview TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(guild_id,novel_id,chapter_no))"
 ];
 export const SOYO_STARTER=Object.freeze({
  title:'身为服主的我，竟然觉醒了三角洲行动系统',
@@ -77,7 +77,7 @@ export async function approveNovelChapter(db,guild,id,jobId,reviewedRaw){
  const p=parseChapter(reviewedRaw);if(p.chapter!==w.chapter_no+1)throw Error('novel_chapter_mismatch');
  const canonical=JSON.stringify(p.canon),now=Date.now();
  const result=await db.batch([
-  db.prepare("INSERT INTO community_novel_chapters(guild_id,novel_id,chapter_no,job_id,title,body,canon,created_at) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=?) AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status='draft' AND draft=?)").bind(guild,id,p.chapter,jobId,p.title,p.body,canonical,now,guild,id,w.chapter_no,jobId,jobId,reviewedRaw),
+  db.prepare("INSERT INTO community_novel_chapters(guild_id,novel_id,chapter_no,job_id,title,body,canon,preview,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=?) AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status='draft' AND draft=?)").bind(guild,id,p.chapter,jobId,p.title,p.body,canonical,p.preview,now,guild,id,w.chapter_no,jobId,jobId,reviewedRaw),
   db.prepare('UPDATE community_novels SET chapter_no=?,canon=?,pending_job=NULL WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=? AND EXISTS(SELECT 1 FROM community_novel_chapters WHERE guild_id=? AND novel_id=? AND chapter_no=? AND job_id=?)').bind(p.chapter,canonical,guild,id,w.chapter_no,jobId,guild,id,p.chapter,jobId)
  ]);
  if(result[1].meta?.changes!==1)throw Error('novel_state_changed');
@@ -94,5 +94,5 @@ export async function listNovelChapters(db,guild,id){
 }
 export async function readNovelChapter(db,guild,id,number){
  await initNovelSchema(db);if(!Number.isSafeInteger(number)||number<1)throw Error('invalid_chapter_number');
- return db.prepare('SELECT chapter_no,title,body,canon FROM community_novel_chapters WHERE guild_id=? AND novel_id=? AND chapter_no=?').bind(identifier(guild),identifier(id),number).first();
+ return db.prepare('SELECT chapter_no,title,body,canon,preview FROM community_novel_chapters WHERE guild_id=? AND novel_id=? AND chapter_no=?').bind(identifier(guild),identifier(id),number).first();
 }
