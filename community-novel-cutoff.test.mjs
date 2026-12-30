@@ -26,7 +26,7 @@ test('settling closes the whole chapter, not just proposals that existed at sett
  assert.equal(await rejectNovelDraft(db,'g','s',j.jobId),true);
  await assert.rejects(submitNovelProposal(db,'g','s','late','退稿后也不能重新提交'),/window_unavailable/);
  const next=await queueNovelChapter(db,'g','s');
- const raw=JSON.stringify({chapter:1,title:'测试',body:'测试正文。'.repeat(600),canon:{summary:'已完成首章',world:[],cast:[],threads:[]},reward_events:[],preview:'下一章'});
+ const raw=JSON.stringify({chapter:1,title:'测试',body:'测试正文。'.repeat(600),canon:{summary:'已完成首章',world:[],cast:[],threads:[]},reward_events:[],branch_options:['继续探索未知区域','先回据点整理线索','调查新的系统提示'],preview:'下一章'});
  sqlite.prepare('UPDATE ai_writing_jobs SET status=?,draft=? WHERE id=?').run('draft',raw,next.jobId);
  await approveNovelChapter(db,'g','s',next.jobId,raw);
  assert.ok(await submitNovelProposal(db,'g','s','late','下一章重新开启提案'));
