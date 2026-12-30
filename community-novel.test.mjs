@@ -523,3 +523,22 @@ test('daily poll public post is published-source bound and public buttons are pr
  await settleBranchPoll(db,G,'soyo',2,2000);
  const closed=await managedForumPayload(env,G,'poll-2');assert.match(closed.content,/已结算/);assert(!JSON.stringify(closed.components).includes('vote-2-'));
 });
+
+
+test('locked registered forum lobby does not starve other independent posts and recovers after unlock',async()=>{
+ const s=await managedSetup(),{env,threads,fetcher,sent}=s;let now=1000;
+ const tick=()=>runManagedForumTick(env,{fetcher,now});
+ await setManagedForum(env,G,true);await tick();await tick();
+ let home=(await readManagedForum(env,G)).posts.find(p=>p.slot==='home');
+ threads.get(home.thread_id).thread_metadata.locked=true;
+ for(let i=0;i<10;i++)await tick();
+ let posts=(await readManagedForum(env,G)).posts;
+ assert.equal(posts.filter(p=>p.status==='published').length,4);
+ assert.equal(posts.find(p=>p.slot==='home').error,'thread_locked');
+ assert.equal(sent.length,4);
+ threads.get(home.thread_id).thread_metadata.locked=false;now+=300001;
+ for(let i=0;i<6;i++)await tick();
+ posts=(await readManagedForum(env,G)).posts;home=posts.find(p=>p.slot==='home');
+ assert.equal(home.error,null);assert.equal(sent.length,4);
+ assert.match(home.rendered,/群友参演登记处/);assert.match(home.rendered,/群友提案委员会/);
+});
