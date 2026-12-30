@@ -98,7 +98,7 @@ export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch}={})
   const poll=pollChapter?await publishedPoll(env,g,pollChapter):null;
   const desired=[...fixed,...(poll?[['poll-'+pollChapter,'明日剧情 · 第 '+pollChapter+' 章','剧情投票']]:[])];
   // Repair old poll display once settled, even after a later round appears.
-  for(const p of posts)if(/^poll-\d+$/.test(p.slot)&&p.status==='published'&&!desired.some(x=>x[0]===p.slot))desired.push([p.slot,'明日剧情','剧情投票']);
+  for(const p of posts)if(/^poll-\d+$/.test(p.slot)&&p.status==='published'&&!desired.some(x=>x[0]===p.slot)&&!p.rendered.includes('已结算 ·'))desired.push([p.slot,'明日剧情','剧情投票']);
   for(const [slot,title,tag] of desired){
    const old=map.get(slot);if(old&&old.status!=='published')continue;
    const payload=await managedForumPayload(env,g,slot,posts);if(!payload)continue;
