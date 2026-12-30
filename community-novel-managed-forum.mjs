@@ -85,6 +85,10 @@ export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch}={})
  const api=(path,method='GET',body)=>fetcher('https://discord.com/api/v10'+path,{method,headers:{Authorization:'Bot '+env.BOT_TOKEN,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'manual',signal:AbortSignal.timeout(12000)});
  const state=()=>readManagedForum(env,g);
  const fail=(r)=>'discord_http_'+r.status;
+ const refreshBlocked=async(slot,error)=>{
+  await db.prepare("UPDATE community_novel_forum_posts SET error=?,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='published'").bind(error,now,g,f,slot).run();
+  return {status:'refresh_blocked',slot,error};
+ };
  try{
   const response=await api('/channels/'+f);if(!response.ok)return {status:'forum_unavailable',error:fail(response)};
   const forum=await response.json();if(forum.id!==f||forum.guild_id!==g||forum.type!==15)throw Error('novel_forum_mismatch');
@@ -99,19 +103,29 @@ export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch}={})
   const desired=[...fixed,...(poll?[['poll-'+pollChapter,'明日剧情 · 第 '+pollChapter+' 章','剧情投票']]:[])];
   // Repair old poll display once settled, even after a later round appears.
   for(const p of posts)if(/^poll-\d+$/.test(p.slot)&&p.status==='published'&&!desired.some(x=>x[0]===p.slot)&&!p.rendered.includes('已结算 ·'))desired.push([p.slot,'明日剧情','剧情投票']);
+  // A locked, removed or temporarily unavailable registered post must not block
+  // initialization or refresh of every other slot. Persist the failure and retry
+  // failed refreshes after independent work, oldest first.
+  const failedSlot=slot=>{const p=map.get(slot);return p?.status==='published'&&!!p.error;};
+  desired.sort((a,b)=>Number(failedSlot(a[0]))-Number(failedSlot(b[0]))||(failedSlot(a[0])&&failedSlot(b[0])?map.get(a[0]).updated_at-map.get(b[0]).updated_at:0));
   for(const [slot,title,tag] of desired){
    const old=map.get(slot);if(old&&old.status!=='published')continue;
+   if(failedSlot(slot)&&now-old.updated_at<300000)continue;
    const payload=await managedForumPayload(env,g,slot,posts);if(!payload)continue;
    const rendered=JSON.stringify(payload);if(old?.rendered===rendered)continue;
    if(old){
     // Only edit the registered starter message in the registered thread. Never create a replacement on 404.
-    const thread=await api('/channels/'+old.thread_id);if(!thread.ok)return {status:'refresh_blocked',slot,error:fail(thread)};
-    const t=await thread.json();if(t.id!==old.thread_id||t.parent_id!==f||t.guild_id!==g)throw Error('novel_forum_thread_mismatch');
-    if(t.thread_metadata?.locked)return {status:'refresh_blocked',slot,error:'thread_locked'};
-    if(t.thread_metadata?.archived){const reopen=await api('/channels/'+old.thread_id,'PATCH',{archived:false});if(!reopen.ok)return {status:'refresh_blocked',slot,error:fail(reopen)};}
-    const r=await api('/channels/'+old.thread_id+'/messages/'+old.message_id,'PATCH',payload);
-    if(!r.ok)return {status:'refresh_blocked',slot,error:fail(r)};
-    await db.prepare("UPDATE community_novel_forum_posts SET rendered=?,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='published'").bind(rendered,now,g,f,slot).run();
+    let thread,t;
+    try{thread=await api('/channels/'+old.thread_id);if(!thread.ok)return await refreshBlocked(slot,fail(thread));t=await thread.json();}
+    catch{return await refreshBlocked(slot,'network_or_response_unknown');}
+    if(t.id!==old.thread_id||t.parent_id!==f||t.guild_id!==g)return await refreshBlocked(slot,'novel_forum_thread_mismatch');
+    if(t.thread_metadata?.locked)return await refreshBlocked(slot,'thread_locked');
+    try{
+     if(t.thread_metadata?.archived){const reopen=await api('/channels/'+old.thread_id,'PATCH',{archived:false});if(!reopen.ok)return await refreshBlocked(slot,fail(reopen));}
+     const r=await api('/channels/'+old.thread_id+'/messages/'+old.message_id,'PATCH',payload);
+     if(!r.ok)return await refreshBlocked(slot,fail(r));
+    }catch{return await refreshBlocked(slot,'network_or_response_unknown');}
+    await db.prepare("UPDATE community_novel_forum_posts SET rendered=?,error=NULL,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='published'").bind(rendered,now,g,f,slot).run();
     return {status:'refreshed',slot};
    }
    const tagId=forum.available_tags.find(t=>t.name===tag&&!t.moderated)?.id;if(!snow(tagId))throw Error('novel_forum_tag_invalid');
@@ -136,7 +150,7 @@ export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch}={})
     const r=await api('/channels/'+home.thread_id,'PATCH',{flags:Number(t.flags||0)|2,...(t.thread_metadata?.archived?{archived:false}:{})});if(!r.ok)return {status:'pin_blocked',error:fail(r)};}
    await db.prepare("UPDATE community_novel_forum_settings SET pin_state='pinned' WHERE guild_id=? AND forum_id=?").bind(g,f).run();return {status:'pinned'};
   }
-  return {status:'up_to_date',blocked:posts.filter(p=>p.status!=='published').map(p=>p.slot)};
+  return {status:'up_to_date',blocked:posts.filter(p=>p.status!=='published'||p.error).map(p=>p.slot)};
  }finally{await db.prepare("UPDATE community_novel_forum_settings SET lease_until=0,lease_token='' WHERE guild_id=? AND forum_id=? AND lease_token=?").bind(g,f,token).run();}
 }
 // Public entry points are verified against the exact registered message and guild.
@@ -150,3 +164,4 @@ export async function resetManagedForumRejected(env,g){
  const {db,f}=scope(env,g);await initManagedForumSchema(db);
  const r=await db.prepare("DELETE FROM community_novel_forum_posts WHERE guild_id=? AND forum_id=? AND status='rejected'").bind(g,f).run();return r.meta?.changes||0;
 }
+
