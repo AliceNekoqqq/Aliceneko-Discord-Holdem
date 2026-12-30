@@ -9,6 +9,8 @@ import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} fr
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
+import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
+import {parseDailyPlan,readDailyPlan,PLAN_PURPOSE} from './community-novel-planning.mjs';
 import {runEditorialTick,parseEditorialReview,readEditorialStatus,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
 function setup(){
  const sqlite=new DatabaseSync(':memory:');
@@ -308,4 +310,50 @@ test('NPC consent withdrawal invalidates queued independent reviews; manual reje
  await runEditorialTick(env,G,'soyo',next.jobId);const r2=await readEditorialStatus(db,G,'soyo',next.jobId);
  await rejectNovelDraft(db,G,'soyo',next.jobId);
  assert.equal(sqlite.prepare('SELECT status FROM ai_writing_jobs WHERE id=?').get(r2.reviewJobId).status,'blocked');
+});
+
+test('historical retrieval finds old relevant chapters and rewards, excludes other guilds and withdrawn aliases',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');await createNovel(db,T,'soyo');
+ const chapter=sqlite.prepare('INSERT INTO community_novel_chapters(guild_id,novel_id,chapter_no,job_id,title,body,canon,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?)');
+ const reward=sqlite.prepare('INSERT INTO community_novel_rewards(guild_id,novel_id,chapter_no,event_no,kind,name,detail) VALUES(?,?,?,?,?,?,?)');
+ const state=JSON.stringify(JSON.parse(make()).canon);
+ for(let i=1;i<=50;i++){chapter.run(G,'soyo',i,'hist-'+i,i===1?'Obsidian 隐藏成就':'普通章节','正文 '+(i===1?'Obsidian 线索':'其他剧情'),state,'预告',i);reward.run(G,'soyo',i,1,'成就',i===1?'Obsidian':'普通奖励','奖励内容');}
+ chapter.run(T,'soyo',1,'other-hist','Obsidian 外服秘密','外服秘密',state,'预告',1);
+ chapter.run(G,'soyo',51,'excluded-hist','Obsidian 小鱼','小鱼 退出角色',state,'预告',51);
+ reward.run(G,'soyo',51,1,'成就','Obsidian 小鱼','退出角色奖励');
+ const result=await retrieveNovelMemory(db,G,'soyo',{beforeChapter:52,inputs:['Obsidian'],excluded:['小鱼']});
+ assert.equal(result.chapters[0].chapter,1);assert.equal(result.rewards[0].chapter_no,1);assert(result.chapters.length<=4);assert(result.rewards.length<=8);
+ assert(!JSON.stringify(result).includes('小鱼'));assert(!JSON.stringify(result).includes('外服秘密'));
+ assert.deepEqual(memoryTerms(['Obsidian Obsidian']),['Obsidian']);
+});
+function plannedRaw(start=0,target=2){return JSON.stringify({arc:'逐步揭晓系统的来源',chapters:Array.from({length:target-start},(_,i)=>({chapter:start+i+1,goal:'推进第'+(start+i+1)+'章的任务',beats:['铺垫新的线索','通过实际行动推进冲突'],hook:'奖励暂未揭晓'}))});}
+test('daily planner creates one independent job, then injects the matching chapter outline without committing fiction',async()=>{
+ const {db,sqlite,env:base}=await editorialSetup();
+ const env={...base,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'1',COMMUNITY_NOVEL_DAILY_CHAPTERS:'2',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0',GEMINI_NOVEL_PLAN_MODEL:'plan-model'};
+ const now=Date.UTC(2027,0,1,10),tick=()=>runNovelDailyTick(env,{now});
+ const p=await tick();assert.equal(p.status,'plan_queued');
+ assert.equal((await tick()).status,'plan_pending');assert.equal(await readNovelDraft(db,G,'soyo'),null);
+ let request;await runWritingJob(env,async(url,o)=>{request=JSON.parse(o.body);return Response.json({choices:[{message:{content:plannedRaw()},finish_reason:'stop'}]});});
+ assert.equal(request.model,'plan-model');assert.equal(JSON.parse(request.messages[1].content).purpose,PLAN_PURPOSE);
+ assert.equal((await readDailyPlan(db,G,'soyo','2027-01-01')).plan.chapters.length,2);
+ assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);
+ const first=await tick();assert.equal(first.status,'queued');
+ const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(first.jobId).brief);
+ assert.equal(b.daily_plan.chapter,1);assert.equal(b.daily_plan.arc,'逐步揭晓系统的来源');
+ complete(sqlite,first.jobId,make(1));await approveNovelChapter(db,G,'soyo',first.jobId,make(1));
+ const second=await tick();assert.equal(second.chapter,2);
+ const b2=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(second.jobId).brief);
+ assert.equal(b2.daily_plan.chapter,2);assert.equal(b2.historical_memory.chapters[0].chapter,1);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_daily_plans').get().n,1);
+});
+test('malformed or revoked planning output cannot start scheduled writing',async()=>{
+ assert.throws(()=>parseDailyPlan(plannedRaw(0,2),0,3),/invalid_daily_plan/);
+ const {db,sqlite,env:base}=await editorialSetup();
+ const env={...base,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'1',COMMUNITY_NOVEL_DAILY_CHAPTERS:'2'};
+ const p=await applyNpc(db,G,'soyo','npc-user',npc);await confirmNpc(db,G,'soyo','npc-user',p.revision);
+ const now=Date.UTC(2027,0,1,10),tick=()=>runNovelDailyTick(env,{now});
+ const job=await tick();complete(sqlite,job.jobId,'{}');
+ assert.equal((await tick()).reason,'invalid_daily_plan');
+ complete(sqlite,job.jobId,plannedRaw());await withdrawNpc(db,G,'soyo','npc-user');
+ assert.equal((await tick()).reason,'novel_cast_changed');assert.equal(await readNovelDraft(db,G,'soyo'),null);
 });
