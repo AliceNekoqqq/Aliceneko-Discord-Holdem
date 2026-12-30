@@ -60,9 +60,11 @@ export async function createNovel(db,guild,id,bible=SOYO_STARTER){
  await db.prepare('INSERT INTO community_novels(guild_id,id,title,bible,canon) VALUES(?,?,?,?,?) ON CONFLICT(guild_id,id) DO NOTHING').bind(guild,id,b.title,JSON.stringify(b),JSON.stringify(EMPTY_CANON())).run();
  return getWork(db,guild,id);
 }
-export async function queueNovelChapter(db,guild,id,directive=''){
+export async function queueNovelChapter(db,guild,id,directive='',{maxChapter,expectedChapter}={}){
  await initNovelSchema(db);
  const w=await getWork(db,guild,id);if(!w)throw Error('novel_not_found');
+ if(maxChapter!==undefined&&w.chapter_no>=maxChapter)throw Error('novel_daily_limit');
+ if(expectedChapter!==undefined&&w.chapter_no+1!==expectedChapter)throw Error('novel_state_changed');
  if(w.pending_job)return {jobId:w.pending_job,existing:true};
  const prev=await db.prepare('SELECT title,body FROM community_novel_chapters WHERE guild_id=? AND novel_id=? AND chapter_no=?').bind(guild,id,w.chapter_no).first();
  const proposals=await listNovelProposals(db,guild,id,w.chapter_no+1);
