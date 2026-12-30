@@ -6,6 +6,7 @@ import {applyNpc,confirmNpc,withdrawNpc,getNpc} from './community-novel-cast.mjs
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {readDailyStatus,dailySchedule} from './community-novel-daily.mjs';
 import {readEditorialStatus} from './community-novel-editorial.mjs';
+import {readDailyPlan} from './community-novel-planning.mjs';
 const str=(name,description,required=false,max_length=80)=>({type:3,name,description,required,max_length});
 const int=(name,description,required=false)=>({type:4,name,description,required,min_value:1,max_value:100000});
 const bool=(name,description)=>({type:5,name,description,required:false});
@@ -38,7 +39,8 @@ export const novelCommandGroup={type:2,name:'小说',description:'共创小说�
  sub('主线查看','查看当前或指定章节的主线投票',[int('章节','下一章的序号，可不填')]),
  sub('主线投票','选择下一章剧情方向，结算前可修改',[int('章节','投票对应的下一章序号',true),{type:4,name:'选择',description:'剧情选项',required:true,choices:[{name:'A',value:1},{name:'B',value:2},{name:'C',value:3}]}]),
  sub('主线结算','关闭投票，或为平票选择票数最高的方向',[int('章节','投票对应的下一章序号',true),{type:4,name:'裁决',description:'仅平票时选择',required:false,choices:[{name:'A',value:1},{name:'B',value:2},{name:'C',value:3}]}]),
- sub('连载状态','查看每日批次、进度和自动发布开关')
+ sub('连载状态','查看每日批次、进度和自动发布开关'),
+ sub('今日大纲','私密查看当前每日批次的剧情策划',[int('页码','从第1页开始')])
 ]};
 const reply=content=>({type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
 export function canUseNovel(env,i){
@@ -70,7 +72,8 @@ export async function handleNovelCommand(env,i){
  const page=value('页码')??1;
  try{
   switch(action?.name){
-   case '连载状态': {const plan=dailySchedule(env),run=await readDailyStatus(db,guild,id),w=await readNovelWork(db,guild,id);const j=w?.pending_job?await readNovelDraft(db,guild,id):null;const editorial=j?await readEditorialStatus(db,guild,id,j.jobId):null;return reply('每日连载：'+(env.COMMUNITY_NOVEL_DAILY_ENABLED==='1'?'开启':'关闭')+'\nAI审稿：'+(env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED==='1'?'开启':'关闭')+' / 自动返修：'+(env.COMMUNITY_NOVEL_AUTO_REVISE_ENABLED==='1'?'开启':'关闭')+' / 自动批准：'+(env.COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED==='1'?'开启':'关闭')+'\n自动公开发布：'+(env.COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED==='1'&&env.COMMUNITY_NOVEL_PUBLISH_ENABLED==='1'?'开启':'关闭')+'\n今日计划 '+plan.count+' 章；结算 '+(env.COMMUNITY_NOVEL_DAILY_CUTOFF||'18:00')+'，发布 '+(env.COMMUNITY_NOVEL_DAILY_PUBLISH_AT||'20:00')+'（固定时区偏移 '+(env.COMMUNITY_NOVEL_TZ_OFFSET_MIN||'480')+' 分钟）\n'+(run?'批次 '+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章\n':'当前无进行中批次\n')+'累计审核 '+(w?.chapter_no||0)+' 章'+(j?'\n当前任务：'+j.status:'')+(editorial?'\nAI 审稿：'+editorial.status+(editorial.report?' / '+editorial.report.verdict:''):''));}
+   case '今日大纲': {const run=await readDailyStatus(db,guild,id);if(!run)return reply('暂无进行中的每日批次。');const p=await readDailyPlan(db,guild,id,run.day);if(!p)return reply('当前批次暂无独立剧情计划。');if(!p.plan)return reply('策划状态：'+p.status+(p.error?' / '+p.error:'')+'。失败或过期时需要人工处理。');return pageText('主线目标：'+p.plan.arc+'\n\n'+p.plan.chapters.map(c=>'第 '+c.chapter+' 章\n目标：'+c.goal+'\n情节点：\n'+c.beats.map(b=>'· '+b).join('\n')+'\n结尾钩子：'+c.hook).join('\n\n'),page,'今日剧情大纲 · 私密');}
+   case '连载状态': {const plan=dailySchedule(env),run=await readDailyStatus(db,guild,id),w=await readNovelWork(db,guild,id);const j=w?.pending_job?await readNovelDraft(db,guild,id):null;const editorial=j?await readEditorialStatus(db,guild,id,j.jobId):null;return reply('每日连载：'+(env.COMMUNITY_NOVEL_DAILY_ENABLED==='1'?'开启':'关闭')+'\n独立剧情策划：'+(env.COMMUNITY_NOVEL_DAILY_PLAN_ENABLED==='1'?'开启':'关闭')+'\nAI审稿：'+(env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED==='1'?'开启':'关闭')+' / 自动返修：'+(env.COMMUNITY_NOVEL_AUTO_REVISE_ENABLED==='1'?'开启':'关闭')+' / 自动批准：'+(env.COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED==='1'?'开启':'关闭')+'\n自动公开发布：'+(env.COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED==='1'&&env.COMMUNITY_NOVEL_PUBLISH_ENABLED==='1'?'开启':'关闭')+'\n今日计划 '+plan.count+' 章；结算 '+(env.COMMUNITY_NOVEL_DAILY_CUTOFF||'18:00')+'，发布 '+(env.COMMUNITY_NOVEL_DAILY_PUBLISH_AT||'20:00')+'（固定时区偏移 '+(env.COMMUNITY_NOVEL_TZ_OFFSET_MIN||'480')+' 分钟）\n'+(run?'批次 '+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章\n':'当前无进行中批次\n')+'累计审核 '+(w?.chapter_no||0)+' 章'+(j?'\n当前任务：'+j.status:'')+(editorial?'\nAI 审稿：'+editorial.status+(editorial.report?' / '+editorial.report.verdict:''):''));}
    case '主线开启': {const w=await readNovelWork(db,guild,id);if(!w||!w.chapter_no)return reply('暂无已审核并发布的章节。');const run=await readDailyStatus(db,guild,id);if(run&&w.chapter_no<run.target_chapter)return reply('本日批次尚未写完。');await initPublicationSchema(db);const p=await openBranchPoll(db,guild,id,w.chapter_no);return reply(branchText(p.poll));}
    case '主线查看': {const w=await readNovelWork(db,guild,id);const chapter=value('章节')??((w?.chapter_no||0)+1);return reply(branchText(await readBranchPoll(db,guild,id,chapter)));}
    case '主线投票': return reply(await voteBranchPoll(db,guild,id,value('章节'),i.member.user.id,value('选择'))?'主线投票已记录，结算前可修改。':'投票尚未开放、已经结算或对应章节不正确。');
@@ -87,7 +90,7 @@ export async function handleNovelCommand(env,i){
    case '提案列表': {const rows=await listNovelProposals(db,guild,id,value('章节'));return pageText(rows.map(p=>p.id+' · '+p.status+' · 赞成 '+p.yes_count+' / 反对 '+p.no_count+'\n'+p.idea).join('\n\n')||'暂无提案。',page,'剧情提案');}
    case '结算': return reply('已结算 '+await closeNovelProposals(db,guild,id)+' 项。通过条件：至少5人赞成且赞成率达到60%。');
    case '创建': {const w=await createNovel(db,guild,id);return reply('已就绪：《'+w.title+'》\n已审核 '+w.chapter_no+' 章。使用 /ai 小说 生成。');}
-   case '生成': {if(!env.GEMINI_WRITER_API_KEY||!env.GEMINI_WRITER_BASE_URL)return reply('Gemini 独立写作配置尚未就绪。');const run=await readDailyStatus(db,guild,id),w=await readNovelWork(db,guild,id);if(run&&w?.chapter_no>=run.target_chapter&&!w.pending_job)return reply('当前批次已达到章节上限，先完成发布与下一轮投票。');const j=await queueNovelChapter(db,guild,id,value('方向')??'',run?{maxChapter:run.target_chapter,expectedChapter:w.chapter_no+1}:{});return reply((j.existing?'已有待处理任务：':'已排队，等待现有定时写作服务：')+j.jobId+'\n使用 /ai 小说 审稿 查看，不会自动发布。');}
+   case '生成': {if(!env.GEMINI_WRITER_API_KEY||!env.GEMINI_WRITER_BASE_URL)return reply('Gemini 独立写作配置尚未就绪。');const run=await readDailyStatus(db,guild,id),w=await readNovelWork(db,guild,id);if(run&&env.COMMUNITY_NOVEL_DAILY_PLAN_ENABLED==='1'&&!w?.pending_job)return reply('当前批次由独立剧情策划及每日调度接管，请查看 /ai 小说 今日大纲 和 连载状态。');if(run&&w?.chapter_no>=run.target_chapter&&!w.pending_job)return reply('当前批次已达到章节上限，先完成发布与下一轮投票。');const j=await queueNovelChapter(db,guild,id,value('方向')??'',run?{maxChapter:run.target_chapter,expectedChapter:w.chapter_no+1}:{});return reply((j.existing?'已有待处理任务：':'已排队，等待现有定时写作服务：')+j.jobId+'\n使用 /ai 小说 审稿 查看，不会自动发布。');}
    case '审稿': {const j=await readNovelDraft(db,guild,id);if(!j)return reply('没有待审核任务。');if(j.status!=='draft')return reply('任务：'+j.jobId+'\n状态：'+j.status+'\n'+(j.error?'错误类型：'+j.error+'\n':'')+'失败或截断可退回；排队或请求中请勿重复生成。');let p;try{p=parseChapter(j.raw);}catch{return pageText(j.raw,page,'草稿结构无效，不能通过。任务：'+j.jobId);}
     const editorial=await readEditorialStatus(db,guild,id,j.jobId);
     const reviewText=editorial?'\n\n独立审稿：'+editorial.status+(editorial.report?'\n'+JSON.stringify(editorial.report,null,2):''):'\n\n尚无独立审稿报告。';
