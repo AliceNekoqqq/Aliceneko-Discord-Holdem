@@ -10,7 +10,7 @@ import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBra
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {writingSkill,SOYO_WRITING_SKILL} from './community-novel-writing-skill.mjs';
-import {deltaReference,DELTA_REFERENCE_VERSION} from './community-novel-delta-reference.mjs';
+import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
 import {renderNovelPanel,handleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
@@ -437,3 +437,15 @@ test('chapter and independent reviewer share skill context, reviewer retrieves n
  assert(review.game_reference.facts.some(f=>f.id==='map-space'));assert.equal(review.game_reference.version,DELTA_FORCE_KB_VERSION);assert.match(review.review_guidance,/爽点铺垫/);
 });
 
+
+test('shared game reference fits the exact remaining budget without dropping consent or locked decisions',()=>{
+ const payload={locked_facts:['固定事实'],npc_profiles:[{alias:'虚构群友',boundaries:{defeat:false}}],approved_proposals:[{id:'p-test',idea:'调查零号大坝'}],game_reference:deltaReference(['零号大坝','赛伊德','深蓝'])};
+ const full=JSON.stringify(payload).length,limit=full-300;
+ const fit=fitGameReference(payload,['零号大坝','赛伊德','深蓝'],limit);
+ assert(fit);assert(JSON.stringify(fit).length<=limit);
+ assert.deepEqual(fit.locked_facts,payload.locked_facts);assert.deepEqual(fit.npc_profiles,payload.npc_profiles);assert.deepEqual(fit.approved_proposals,payload.approved_proposals);
+ assert.deepEqual(fit.game_reference.rules,payload.game_reference.rules);
+ assert(fit.game_reference.facts.length<payload.game_reference.facts.length);
+ assert.equal(fitGameReference(payload,[],100),null);
+ assert.equal(JSON.stringify(payload).length,full);
+});
