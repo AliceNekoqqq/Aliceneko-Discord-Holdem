@@ -9,7 +9,7 @@ function setup(){
  const db={prepare(sql){let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
  return {db,sqlite};
 }
-const make=(chapter=1)=>JSON.stringify({chapter,title:'觉醒',body:'SOYO睁开了眼睛。系统提示响起。'.repeat(30),canon:{summary:'SOYO获得系统，但还没有完成首个任务。',world:['首个任务尚未完成'],cast:['SOYO：系统宿主'],threads:['系统来历未知']},preview:'明日，首个任务。'});
+const make=(chapter=1)=>JSON.stringify({chapter,title:'觉醒',body:'SOYO睁开了眼睛。系统提示响起。'.repeat(180),canon:{summary:'SOYO获得系统，但还没有完成首个任务。',world:['首个任务尚未完成'],cast:['SOYO：系统宿主'],threads:['系统来历未知']},preview:'明日，首个任务。'});
 function complete(sqlite,id,raw=make(),status='draft'){sqlite.prepare('UPDATE ai_writing_jobs SET status=?,draft=? WHERE id=?').run(status,raw,id);}
 test('approved canon and previous prose are carried into the next Gemini request',async()=>{
  const {db,sqlite}=setup();await createNovel(db,'guild-a','soyo');
@@ -20,6 +20,9 @@ test('approved canon and previous prose are carried into the next Gemini request
  const res=await runWritingJob({CHAT_DB:db,GEMINI_WRITER_API_KEY:'not-a-real-key',GEMINI_WRITER_BASE_URL:'https://example.test'},async(url,o)=>{request=JSON.parse(o.body);return Response.json({choices:[{message:{content:raw},finish_reason:'stop'}]});});
  assert.equal(res.status,'draft');assert.equal(request.model,'pggo-gemini-3.8-flash');
  assert.equal(JSON.parse(request.messages[1].content).target,1);
+ assert.equal(request.max_tokens,8192);
+ assert.match(request.messages[1].content,/我们永远不知道soyo的系统奖励有多丰厚/);
+ assert.match(request.messages[1].content,/整周不见/);
  assert.equal((await readNovelDraft(db,'guild-a','soyo')).raw,raw);
  assert.equal((await listNovelChapters(db,'guild-a','soyo')).length,0);
  await approveNovelChapter(db,'guild-a','soyo',jobId,raw);
@@ -52,6 +55,7 @@ test('truncation and unknown outcomes are not canon and require explicit release
 test('invalid model structure and mismatched chapter number never update canon',async()=>{
  const {db,sqlite}=setup();await createNovel(db,'g','s',SOYO_STARTER);const {jobId}=await queueNovelChapter(db,'g','s');
  assert.throws(()=>parseChapter('not json'),/invalid_chapter_json/);
+ assert.throws(()=>parseChapter(JSON.stringify({...JSON.parse(make()),body:'太短'})),/invalid_body/);
  complete(sqlite,jobId,make(2));
  await assert.rejects(approveNovelChapter(db,'g','s',jobId,make(2)),/chapter_mismatch/);
  assert.equal((await listNovelChapters(db,'g','s')).length,0);
