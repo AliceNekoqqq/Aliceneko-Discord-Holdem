@@ -88,7 +88,7 @@ export async function handleNovelCommand(env,i){
    case '退出参演': return reply(await withdrawNpc(db,guild,id,i.member.user.id)?'已撤回授权。后续生成不再使用该人物卡；旧草稿不能直接通过，旧章节及已传输请求不会自动删除。':'没有可撤回的人物卡。');
    case '发布': {const number=value('章节'),run=await readDailyStatus(db,guild,id);const r=await publishNovelChapter(env,guild,id,number,fetch,{includeBranchOptions:!run||number===run.target_chapter});return reply(r.status==='published'?'章节已发布：https://discord.com/channels/'+guild+'/'+r.thread_id:'发布状态：'+r.status+'。'+(r.error||'')+'。结果不明时禁止自动重试。');}
    case '发布重试': return reply(await resetRejectedPublication(env,guild,id,value('章节'))?'已解除明确失败的任务，请重新使用发布。':'未解除：只有明确被 Discord 拒绝的任务可以重试。');
-   case '提案': {const p=await submitNovelProposal(db,guild,id,i.member.user.id,value('内容'));return reply('提案已提交：'+p+'。群友可用 /ai 小说 投票；每人一票，允许修改。');}
+   case '提案': {const p=await submitNovelProposal(db,guild,id,i.member.user.id,value('内容'),value('预期章节')??null);return reply('提案已提交：'+p+'。群友可用 /ai 小说 投票；每人一票，允许修改。');}
    case '投票': return reply(await voteNovelProposal(db,guild,id,value('编号'),i.member.user.id,value('选择'))?'投票已记录，可在结算前修改。':'提案不存在、已结算或本章已开始生成。');
    case '提案列表': {const rows=await listNovelProposals(db,guild,id,value('章节'));return pageText(rows.map(p=>p.id+' · '+p.status+' · 赞成 '+p.yes_count+' / 反对 '+p.no_count+'\n'+p.idea).join('\n\n')||'暂无提案。',page,'剧情提案');}
    case '结算': return reply('已结算 '+await closeNovelProposals(db,guild,id,value('预期章节')??null)+' 项。通过条件：至少5人赞成且赞成率达到60%。');
@@ -119,3 +119,4 @@ export async function handleNovelBranchButton(env,i){
   return reply('已选择 '+['A','B','C'][choice-1]+'，结算前可修改。\n\n'+branchText(poll));
  }catch{return reply('投票暂时不可用，请稍后重试。');}
 }
+
