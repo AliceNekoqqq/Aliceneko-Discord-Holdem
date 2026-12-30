@@ -1,6 +1,6 @@
 // Developer-only private test UI; deliberately disabled unless a single test guild is configured.
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,listNovelRewards,readNovelWork} from './community-novel.mjs';
-import {publishNovelChapter,resetRejectedPublication,initPublicationSchema} from './community-novel-forum.mjs';
+import {publishNovelChapter,resetRejectedPublication,initPublicationSchema,readNovelPublication} from './community-novel-forum.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
 import {applyNpc,confirmNpc,withdrawNpc,getNpc} from './community-novel-cast.mjs';
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
@@ -96,4 +96,17 @@ export async function handleNovelCommand(env,i){
    default:return reply('请选择小说测试操作。');
   }
  }catch(e){const msg=/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e.message)?e.message:'novel_operation_failed';return reply('小说操作未完成：'+msg+'。未自动重试。');}
+}
+
+export async function handleNovelBranchButton(env,i){
+ const match=/^novel-branch:(\d{1,6}):([123])$/.exec(i.data?.custom_id||'');
+ if(!match||i.type!==3||!env.CHAT_DB||!canParticipateNovel(env,{...i,channel:{parent_id:env.COMMUNITY_NOVEL_FORUM_ID}}))return reply('投票入口无效或未开放。');
+ const chapter=Number(match[1]),choice=Number(match[2]);if(chapter<2)return reply('投票入口无效。');
+ try{
+  const source=await readNovelPublication(env.CHAT_DB,i.guild_id,'soyo',chapter-1);
+  if(source?.status!=='published'||source.forum_id!==env.COMMUNITY_NOVEL_FORUM_ID||source.thread_id!==i.channel_id||source.message_id!==i.message?.id)return reply('请在正式章节预告的原始帖子投票。');
+  if(!await voteBranchPoll(env.CHAT_DB,i.guild_id,'soyo',chapter,i.member.user.id,choice))return reply('该轮投票尚未开放或已经结束。');
+  const poll=await readBranchPoll(env.CHAT_DB,i.guild_id,'soyo',chapter);
+  return reply('已选择 '+['A','B','C'][choice-1]+'，结算前可修改。\n\n'+branchText(poll));
+ }catch{return reply('投票暂时不可用，请稍后重试。');}
 }
