@@ -6,6 +6,7 @@ import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals} from './community-novel-proposals.mjs';
 import {getNpc} from './community-novel-cast.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
+import {readManagedForum,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 const P='novel-panel:',uid=i=>i.member?.user?.id;
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
 const validPage=n=>Number.isSafeInteger(n)&&n>=1&&n<=100000;
@@ -26,7 +27,7 @@ function parse(i){
  return m&&m[1]===uid(i)?{action:m[2],arg:m[3]}:null;
 }
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set(['editor','status','outline','draft','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes']);
+const editorActions=new Set(['editor','status','outline','draft','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(editorActions.has(action))return canUseNovel(env,i);
@@ -134,8 +135,23 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
    row(button(i,'连载状态','status'),button(i,'今日大纲','outline',1),button(i,'审稿','draft',1,1)),
    row(button(i,'初始化','create'),button(i,'生成下一章','generate'),button(i,'发布管理','publish_list',1)),
    row(button(i,'结算提案','settle'),button(i,'开启主线','branch_open'),button(i,'结算主线','branch_close')),
-   nav(i,true)]);
+   row(button(i,'论坛初始化与维护','forum_admin')),nav(i,true)]);
  }
+ if(action==='forum_admin'){
+  if(env.COMMUNITY_NOVEL_FORUM_MANAGEMENT_ENABLED!=='1')return base('论坛自动维护开关尚未配置。',[back(i,'editor')]);
+  const s=await readManagedForum(env,g);
+  return base('## 论坛初始化与维护\n自动维护：'+(s.enabled?'已开启':'未开启')+'\n大厅置顶：'+(s.pinState==='pinned'?'已登记':'待处理或保留现有置顶')+'\n'+(s.posts.slice(-12).map(p=>p.slot+' · '+p.status+(p.error?' · '+p.error:'')).join('\n')||'尚无已登记功能帖。')+'\n初始化将补充缺少的标签及功能帖；保留已有标签、帖子与置顶。每次最多处理一个帖子，定时任务继续维护。',[
+   row(button(i,'初始化／启用','forum_start',0,1,s.enabled),button(i,'暂停维护','forum_pause',0,2,!s.enabled)),
+   row(button(i,'执行一次维护','forum_refresh',0,2,!s.enabled),button(i,'解除明确失败锁','forum_retry')),
+   back(i,'editor')]);
+ }
+ if(action==='forum_start')return confirm(i,'确认在配置的真实论坛新增所需标签及公开功能帖，并启用周期维护？不会删除现有内容。','forum_start_yes',0,'forum_admin');
+ if(action==='forum_start_yes'){await setManagedForum(env,g,true);return base('已启用论坛维护。定时任务将逐项初始化；也可手动执行一次维护。',[back(i,'forum_admin')]);}
+ if(action==='forum_pause')return confirm(i,'确认暂停后续公开论坛维护？现有帖子不会删除，已开始的请求不能撤销。','forum_pause_yes',0,'forum_admin');
+ if(action==='forum_pause_yes'){await setManagedForum(env,g,false);return base('已暂停后续维护。',[back(i,'forum_admin')]);}
+ if(action==='forum_refresh'){const s=await runManagedForumTick(env);return base('维护结果：'+s.status+(s.slot?' · '+s.slot:'')+(s.error?' · '+s.error:''),[back(i,'forum_admin')]);}
+ if(action==='forum_retry')return confirm(i,'仅解除明确被 Discord 拒绝的功能帖任务。发送结果不明或仍发送中的记录不会解除。','forum_retry_yes',0,'forum_admin');
+ if(action==='forum_retry_yes'){const n=await resetManagedForumRejected(env,g);return base('已解除 '+n+' 项明确失败记录。',[back(i,'forum_admin')]);}
  if(action==='status'){const r=await command(env,i,'连载状态');return base(r.data.content,[row(button(i,'刷新','status'),button(i,'返回控制台','editor'))]);}
  if(action==='outline'||action==='draft'){
   if(!validPage(page))return base('页码无效。',[back(i,'editor')]);
@@ -214,4 +230,22 @@ export async function handleNovelPanelInteraction(env,i){
   if(i.type!==3||['proposal_submit','npc_submit'].includes(p.action))return base('无效操作。',[back(i)]);
   return await renderNovelPanel(env,i,p.action,p.arg);
  }catch(e){return base('操作未完成，请返回后重试。错误：'+(/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e?.message)?e.message:'novel_panel_failed'),[back(i)]);}
+}
+
+export async function handleNovelPublicInteraction(env,i){
+ try{
+  if(i.type!==3||!snow(uid(i))||i.member.user.bot)return base('请在服务器内使用。');
+  const slot=await verifiedPublicSlot(env,i);if(!slot)return base('公开入口无效或已暂停。');
+  const interaction={...i,channel:{...i.channel,parent_id:env.COMMUNITY_NOVEL_FORUM_ID}};
+  if(!canUseNovel(env,interaction)&&!canParticipateNovel(env,interaction))return base('小说参与功能未开放。');
+  const action=String(i.data?.custom_id||'').slice('novel-public:'.length);
+  const vote=/^vote-(\d{1,6})-([123])$/.exec(action);
+  if(vote){
+   if(slot!=='poll-'+vote[1])return base('投票轮次不匹配。');
+   const r=await command(env,interaction,'主线投票',{'章节':Number(vote[1]),'选择':Number(vote[2])});
+   return base(r.data.content,[row(button(interaction,'共创中心','community'),button(interaction,'小说大厅','home'))]);
+  }
+  if(!['home','catalog','community','rewards','card','proposals'].includes(action))return base('无效入口。');
+  return await renderNovelPanel(env,interaction,action,action==='catalog'||action==='rewards'?'1':'0');
+ }catch{return base('公开入口暂时不可用，请使用 /ai 小说 大厅。');}
 }
