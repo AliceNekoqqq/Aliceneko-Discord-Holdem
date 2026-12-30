@@ -1,6 +1,7 @@
 // Daily batches are persisted, sequential, and deliberately require human chapter approval.
 // No catch-up flood: at most one newly created batch per configured local calendar day.
 import {readNovelWork,queueNovelChapter,readNovelDraft} from './community-novel.mjs';
+import {runEditorialTick} from './community-novel-editorial.mjs';
 import {closeNovelProposals} from './community-novel-proposals.mjs';
 import {readBranchPoll,openBranchPoll,settleBranchPoll} from './community-novel-branches.mjs';
 import {initPublicationSchema,readNovelPublication,publishNovelChapter} from './community-novel-forum.mjs';
@@ -49,7 +50,11 @@ export async function runNovelDailyTick(env,{now=Date.now(),fetcher=fetch}={}){
  }
  work=await readNovelWork(db,guild,id);
  if(work.chapter_no<run.target_chapter){
-  if(work.pending_job){const draft=await readNovelDraft(db,guild,id);return {status:draft?.status==='draft'?'awaiting_review':'awaiting_job',jobStatus:draft?.status,day:run.day,chapter:work.chapter_no+1};}
+  if(work.pending_job){const draft=await readNovelDraft(db,guild,id);
+   if(draft?.status==='draft'&&env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED==='1'){
+    const result=await runEditorialTick(env,guild,id,work.pending_job);return {...result,day:run.day,chapter:work.chapter_no+1};
+   }
+   return {status:draft?.status==='draft'?'awaiting_review':'awaiting_job',jobStatus:draft?.status,day:run.day,chapter:work.chapter_no+1};}
   // One queue action per tick. An explicit human rejection allows regeneration; no automatic retry of uncertain jobs.
   await closeNovelProposals(db,guild,id,work.chapter_no+1);
   const j=await queueNovelChapter(db,guild,id,'',{maxChapter:run.target_chapter,expectedChapter:work.chapter_no+1});
