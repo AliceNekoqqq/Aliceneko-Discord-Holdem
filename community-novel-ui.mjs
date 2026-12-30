@@ -7,6 +7,7 @@ import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBra
 import {readDailyStatus,dailySchedule} from './community-novel-daily.mjs';
 import {readEditorialStatus} from './community-novel-editorial.mjs';
 import {readDailyPlan} from './community-novel-planning.mjs';
+import {readerChapters,readerRewards} from './community-novel-reader.mjs';
 const str=(name,description,required=false,max_length=80)=>({type:3,name,description,required,max_length});
 const int=(name,description,required=false)=>({type:4,name,description,required,min_value:1,max_value:100000});
 const bool=(name,description)=>({type:5,name,description,required:false});
@@ -40,7 +41,8 @@ export const novelCommandGroup={type:2,name:'小说',description:'共创小说�
  sub('主线投票','选择下一章剧情方向，结算前可修改',[int('章节','投票对应的下一章序号',true),{type:4,name:'选择',description:'剧情选项',required:true,choices:[{name:'A',value:1},{name:'B',value:2},{name:'C',value:3}]}]),
  sub('主线结算','关闭投票，或为平票选择票数最高的方向',[int('章节','投票对应的下一章序号',true),{type:4,name:'裁决',description:'仅平票时选择',required:false,choices:[{name:'A',value:1},{name:'B',value:2},{name:'C',value:3}]}]),
  sub('连载状态','查看每日批次、进度和自动发布开关'),
- sub('今日大纲','私密查看当前每日批次的剧情策划',[int('页码','从第1页开始')])
+ sub('今日大纲','私密查看当前每日批次的剧情策划',[int('页码','从第1页开始')]),
+ sub('大厅','打开小说大厅与共创中心')
 ]};
 const reply=content=>({type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
 export function canUseNovel(env,i){
@@ -59,26 +61,27 @@ function pageText(text,page,header){
  if(!Number.isInteger(page)||page<1||page>pages.length)return reply('页码超出范围。共 '+pages.length+' 页。');
  return reply(header+'\n第 '+page+'/'+pages.length+' 页\n\n'+pages[page-1]);
 }
-function canManageOwnCard(env,i){return /^\d{17,20}$/.test(env.COMMUNITY_NOVEL_TEST_GUILD_ID||'')&&i.guild_id===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&/^\d{17,20}$/.test(i.member?.user?.id||'')&&!i.member.user.bot;}
-function branchText(p){if(!p)return '当前没有主线投票。';return '**第 '+p.chapter+' 章 · 主线剧情投票**\n'+p.options.map((o,k)=>['A','B','C'][k]+' · '+o+'（'+p.counts[k]+' 票）').join('\n')+'\n状态：'+({open:'开放',tie:'平票待裁决',settled:'已结算'}[p.status]||p.status)+(p.status==='settled'?'\n结果：'+(p.winner?['A','B','C'][p.winner-1]:'无人投票，按原大纲推进'):'');}
-function cardText(r){if(!r)return '尚未申请参演。';if(r.status==='withdrawn')return '已撤回后续使用授权；旧章节及已传输的请求不会因此自动删除。';const p=JSON.parse(r.profile);const b=p.boundaries;return '**'+p.alias+'** · '+(r.status==='active'?'已确认':'待本人确认')+'\n性格：'+p.personality+'\n语气：'+p.voice+'\n虚构身份：'+p.role+'\n演绎许可：搞笑吃瘪 '+(b.comedy?'允许':'不允许')+' / 战败 '+(b.defeat?'允许':'不允许')+' / 反派 '+(b.antagonist?'允许':'不允许')+' / 退场 '+(b.exit?'允许':'不允许')+'\n'+(r.status==='pending'?'确认编号：'+r.revision+'\n确认后，人物卡会交给 Gemini 用于小说创作，相关情节可能公开到论坛。仅填写愿意公开的虚构资料；不会读取私人聊天。':'');}
+export function canManageOwnCard(env,i){return /^\d{17,20}$/.test(env.COMMUNITY_NOVEL_TEST_GUILD_ID||'')&&i.guild_id===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&/^\d{17,20}$/.test(i.member?.user?.id||'')&&!i.member.user.bot;}
+export function branchText(p){if(!p)return '当前没有主线投票。';return '**第 '+p.chapter+' 章 · 主线剧情投票**\n'+p.options.map((o,k)=>['A','B','C'][k]+' · '+o+'（'+p.counts[k]+' 票）').join('\n')+'\n状态：'+({open:'开放',tie:'平票待裁决',settled:'已结算'}[p.status]||p.status)+(p.status==='settled'?'\n结果：'+(p.winner?['A','B','C'][p.winner-1]:'无人投票，按原大纲推进'):'');}
+export function cardText(r){if(!r)return '尚未申请参演。';if(r.status==='withdrawn')return '已撤回后续使用授权；旧章节及已传输的请求不会因此自动删除。';const p=JSON.parse(r.profile);const b=p.boundaries;return '**'+p.alias+'** · '+(r.status==='active'?'已确认':'待本人确认')+'\n性格：'+p.personality+'\n语气：'+p.voice+'\n虚构身份：'+p.role+'\n演绎许可：搞笑吃瘪 '+(b.comedy?'允许':'不允许')+' / 战败 '+(b.defeat?'允许':'不允许')+' / 反派 '+(b.antagonist?'允许':'不允许')+' / 退场 '+(b.exit?'允许':'不允许')+'\n'+(r.status==='pending'?'确认编号：'+r.revision+'\n确认后，人物卡会交给 Gemini 用于小说创作，相关情节可能公开到论坛。仅填写愿意公开的虚构资料；不会读取私人聊天。':'');}
 export async function handleNovelCommand(env,i){
  const editor=canUseNovel(env,i),participant=canParticipateNovel(env,i),actionName=i.data?.options?.[0]?.options?.[0]?.name;
  const selfService=['我的角色','退出参演'].includes(actionName)&&canManageOwnCard(env,i);
- if(!editor&&!selfService&&!(participant&&['提案','投票','提案列表','目录','参演','确认参演','主线查看','主线投票'].includes(actionName)))return reply('小说功能暂未向本服务器或账号开放。');
+ if(!editor&&!selfService&&!(participant&&['提案','投票','提案列表','目录','参演','确认参演','主线查看','主线投票','大厅','奖励图鉴'].includes(actionName)))return reply('小说功能暂未向本服务器或账号开放。');
  const db=env.CHAT_DB;if(!db)return reply('小说数据库尚未配置。');
  const guild=i.guild_id,id='soyo',action=i.data?.options?.[0]?.options?.[0];
  const value=name=>action?.options?.find(o=>o.name===name)?.value;
  const page=value('页码')??1;
  try{
   switch(action?.name){
+   case '大厅': {const {renderNovelPanel}=await import('./community-novel-panel.mjs');return {type:4,data:await renderNovelPanel(env,i,'home')};}
    case '今日大纲': {const run=await readDailyStatus(db,guild,id);if(!run)return reply('暂无进行中的每日批次。');const p=await readDailyPlan(db,guild,id,run.day);if(!p)return reply('当前批次暂无独立剧情计划。');if(!p.plan)return reply('策划状态：'+p.status+(p.error?' / '+p.error:'')+'。失败或过期时需要人工处理。');return pageText('主线目标：'+p.plan.arc+'\n\n'+p.plan.chapters.map(c=>'第 '+c.chapter+' 章\n目标：'+c.goal+'\n情节点：\n'+c.beats.map(b=>'· '+b).join('\n')+'\n结尾钩子：'+c.hook).join('\n\n'),page,'今日剧情大纲 · 私密');}
    case '连载状态': {const plan=dailySchedule(env),run=await readDailyStatus(db,guild,id),w=await readNovelWork(db,guild,id);const j=w?.pending_job?await readNovelDraft(db,guild,id):null;const editorial=j?await readEditorialStatus(db,guild,id,j.jobId):null;return reply('每日连载：'+(env.COMMUNITY_NOVEL_DAILY_ENABLED==='1'?'开启':'关闭')+'\n独立剧情策划：'+(env.COMMUNITY_NOVEL_DAILY_PLAN_ENABLED==='1'?'开启':'关闭')+'\nAI审稿：'+(env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED==='1'?'开启':'关闭')+' / 自动返修：'+(env.COMMUNITY_NOVEL_AUTO_REVISE_ENABLED==='1'?'开启':'关闭')+' / 自动批准：'+(env.COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED==='1'?'开启':'关闭')+'\n自动公开发布：'+(env.COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED==='1'&&env.COMMUNITY_NOVEL_PUBLISH_ENABLED==='1'?'开启':'关闭')+'\n今日计划 '+plan.count+' 章；结算 '+(env.COMMUNITY_NOVEL_DAILY_CUTOFF||'18:00')+'，发布 '+(env.COMMUNITY_NOVEL_DAILY_PUBLISH_AT||'20:00')+'（固定时区偏移 '+(env.COMMUNITY_NOVEL_TZ_OFFSET_MIN||'480')+' 分钟）\n'+(run?'批次 '+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章\n':'当前无进行中批次\n')+'累计审核 '+(w?.chapter_no||0)+' 章'+(j?'\n当前任务：'+j.status:'')+(editorial?'\nAI 审稿：'+editorial.status+(editorial.report?' / '+editorial.report.verdict:''):''));}
    case '主线开启': {const w=await readNovelWork(db,guild,id);if(!w||!w.chapter_no)return reply('暂无已审核并发布的章节。');const run=await readDailyStatus(db,guild,id);if(run&&w.chapter_no<run.target_chapter)return reply('本日批次尚未写完。');await initPublicationSchema(db);const p=await openBranchPoll(db,guild,id,w.chapter_no);return reply(branchText(p.poll));}
    case '主线查看': {const w=await readNovelWork(db,guild,id);const chapter=value('章节')??((w?.chapter_no||0)+1);return reply(branchText(await readBranchPoll(db,guild,id,chapter)));}
    case '主线投票': return reply(await voteBranchPoll(db,guild,id,value('章节'),i.member.user.id,value('选择'))?'主线投票已记录，结算前可修改。':'投票尚未开放、已经结算或对应章节不正确。');
    case '主线结算': {const chapter=value('章节'),choice=value('裁决');if(choice!==undefined){if(!await resolveBranchTie(db,guild,id,chapter,choice))return reply('仅可裁决已结算为平票且得票最高的选项。');return reply(branchText(await readBranchPoll(db,guild,id,chapter)));}return reply(branchText(await settleBranchPoll(db,guild,id,chapter)));}
-   case '奖励图鉴': {const rows=await listNovelRewards(db,guild,id);return pageText(rows.map(r=>'第 '+r.chapter_no+' 章 · '+r.kind+' · '+r.name+'\n'+r.detail).join('\n\n')||'系统奖励仍然是个谜。',page,'SOYO · 系统奖励图鉴');}
+   case '奖励图鉴': {if(!editor){const p=await readerRewards(env,guild,{offset:(page-1)*5,limit:5});return reply('已公开奖励 · 第 '+page+' / '+Math.max(1,Math.ceil(p.total/5))+' 页\n'+(p.rows.map(r=>'第 '+r.chapter_no+' 章 · '+r.kind+' · '+r.name+'\n'+r.detail).join('\n\n')||'暂无公开奖励。'));}const rows=await listNovelRewards(db,guild,id);return pageText(rows.map(r=>'第 '+r.chapter_no+' 章 · '+r.kind+' · '+r.name+'\n'+r.detail).join('\n\n')||'系统奖励仍然是个谜。',page,'SOYO · 系统奖励图鉴');}
    case '参演': {const p=await applyNpc(db,guild,id,i.member.user.id,{alias:value('角色名'),personality:value('性格'),voice:value('语气'),role:value('身份'),comedy:value('搞笑'),defeat:value('战败'),antagonist:value('反派'),exit:value('退场')});return reply(cardText(p));}
    case '我的角色': return reply(cardText(await getNpc(db,guild,id,i.member.user.id)));
    case '确认参演': return reply(await confirmNpc(db,guild,id,i.member.user.id,value('编号'))?'人物卡已确认，可用于后续创作。':'编号无效、已确认，或活跃角色名额已满。');
@@ -97,7 +100,7 @@ export async function handleNovelCommand(env,i){
     return pageText('第 '+p.chapter+' 章 '+p.title+'\n\n'+p.body+'\n\n次章预告：'+p.preview+'\n\n待确认剧情档案：\n'+JSON.stringify(p.canon,null,2)+'\n\n本章系统奖励：\n'+JSON.stringify(p.reward_events,null,2)+'\n\n主线候选方向：\n'+p.branch_options.map((x,k)=>['A','B','C'][k]+' · '+x).join('\n')+reviewText,page,'审稿 · '+j.jobId);}
    case '通过': {const j=await readNovelDraft(db,guild,id);if(!j||j.jobId!==value('任务'))return reply('任务编号不匹配，请重新审稿。');const p=await approveNovelChapter(db,guild,id,j.jobId,j.raw);return reply('第 '+p.chapter+' 章已写入正式小说档案，未向群友发布。');}
    case '退回': {return reply(await rejectNovelDraft(db,guild,id,value('任务'))?'已释放草稿，可重新生成。':'任务不匹配，或仍在排队/请求中。');}
-   case '目录': {const rows=await listNovelChapters(db,guild,id);return pageText(rows.map(r=>'第 '+r.chapter_no+' 章 '+r.title).join('\n')||'暂无章节。',page,'SOYO · 章节目录');}
+   case '目录': {if(!editor){const p=await readerChapters(env,guild,{offset:(page-1)*8,limit:8});return reply('已公开目录 · 第 '+page+' / '+Math.max(1,Math.ceil(p.total/8))+' 页\n'+(p.rows.map(r=>'第 '+r.chapter_no+' 章 '+r.title+' · https://discord.com/channels/'+guild+'/'+r.thread_id).join('\n')||'暂无公开章节。'));}const rows=await listNovelChapters(db,guild,id);return pageText(rows.map(r=>'第 '+r.chapter_no+' 章 '+r.title).join('\n')||'暂无章节。',page,'SOYO · 章节目录');}
    case '阅读': {const r=await readNovelChapter(db,guild,id,value('章节'));return r?pageText(r.body,page,'第 '+r.chapter_no+' 章 '+r.title):reply('未找到已审核章节。');}
    default:return reply('请选择小说测试操作。');
   }
