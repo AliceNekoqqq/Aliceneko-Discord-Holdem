@@ -6,13 +6,15 @@ import {canUseNovel,canParticipateNovel,handleNovelCommand} from './community-no
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
 import {publishNovelChapter,resetRejectedPublication,forumPayload} from './community-novel-forum.mjs';
 import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} from './community-novel-cast.mjs';
+import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
+import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 function setup(){
  const sqlite=new DatabaseSync(':memory:');
  const db={prepare(sql){let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
  return {db,sqlite};
 }
-const make=(chapter=1)=>JSON.stringify({chapter,title:'觉醒',body:'SOYO睁开了眼睛。系统提示响起。'.repeat(180),canon:{summary:'SOYO获得系统，但还没有完成首个任务。',world:['首个任务尚未完成'],cast:['SOYO：系统宿主'],threads:['系统来历未知']},preview:'明日，首个任务。',reward_events:[]});
+const make=(chapter=1)=>JSON.stringify({chapter,title:'觉醒',body:'SOYO睁开了眼睛。系统提示响起。'.repeat(180),canon:{summary:'SOYO获得系统，但还没有完成首个任务。',world:['首个任务尚未完成'],cast:['SOYO：系统宿主'],threads:['系统来历未知']},preview:'明日，首个任务。',reward_events:[],branch_options:['前往大坝查明系统任务','研究隐藏奖励的来源','返回群聊收集虚构情报']});
 function complete(sqlite,id,raw=make(),status='draft'){sqlite.prepare('UPDATE ai_writing_jobs SET status=?,draft=? WHERE id=?').run(status,raw,id);}
 test('approved canon and previous prose are carried into the next Gemini request',async()=>{
  const {db,sqlite}=setup();await createNovel(db,'guild-a','soyo');
@@ -181,4 +183,63 @@ test('reward events are recorded only after approval and included in later conte
 test('unpublished chapters are held after a cast authorization change',async()=>{
  const {env}=await forumSetup();const p=await applyNpc(env.CHAT_DB,G,'soyo','user',npc);await confirmNpc(env.CHAT_DB,G,'soyo','user',p.revision);
  let called=false;await assert.rejects(publishNovelChapter(env,G,'soyo',1,async()=>{called=true;throw Error('unexpected');}),/cast_changed/);assert.equal(called,false);
+});
+
+test('main poll only opens on a published latest chapter; tie blocks writing until a top choice is resolved',async()=>{
+ const {env,sqlite}=await forumSetup(),db=env.CHAT_DB;
+ await assert.rejects(queueNovelChapter(db,G,'soyo','',{maxChapter:1}),/daily_limit/);
+ const mock=async(url,o)=>!o.method?Response.json({id:F,guild_id:G,type:15}):Response.json({id:T,parent_id:F,message:{id:M}});
+ // forumSetup has only approved the first chapter, not published it.
+ await publishNovelChapter(env,G,'soyo',1,mock);
+ const opened=await openBranchPoll(db,G,'soyo',1,1000);assert.equal(opened.created,true);
+ assert.equal(await voteBranchPoll(db,T,'soyo',2,'v1',1),false);
+ assert.equal(await voteBranchPoll(db,G,'soyo',2,'v1',1),true);
+ await voteBranchPoll(db,G,'soyo',2,'v1',2);
+ await voteBranchPoll(db,G,'soyo',2,'v2',1);
+ assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[1,1,0]);
+ await assert.rejects(queueNovelChapter(db,G,'soyo'),/branch_unsettled/);
+ assert.equal((await settleBranchPoll(db,G,'soyo',2,2000,6000)).status,'open');
+ assert.equal((await settleBranchPoll(db,G,'soyo',2,10000)).status,'tie');
+ assert.equal(await voteBranchPoll(db,G,'soyo',2,'v3',1),false);
+ assert.equal(await resolveBranchTie(db,G,'soyo',2,3),false);
+ assert.equal(await resolveBranchTie(db,G,'soyo',2,2),true);
+ const j=await queueNovelChapter(db,G,'soyo');
+ const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(j.jobId).brief);
+ assert.deepEqual(brief.main_branch_decision,{choice:2,idea:'研究隐藏奖励的来源'});
+});
+test('daily run queues only its fixed quota, waits for manual approvals, publishes in order, and opens next poll',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');
+ const env={CHAT_DB:db,BOT_TOKEN:'fake-token',GEMINI_WRITER_API_KEY:'key',GEMINI_WRITER_BASE_URL:'https://example.test',COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_DAILY_CHAPTERS:'2',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F};
+ const cutoff=Date.UTC(2027,0,1,10),publish=Date.UTC(2027,0,1,12),posts=[];
+ const fetcher=async(url,o)=>{if(!o.method)return Response.json({id:F,guild_id:G,type:15});posts.push(JSON.parse(o.body));return Response.json({id:T,parent_id:F,message:{id:M}});};
+ const tick=now=>runNovelDailyTick(env,{now,fetcher});
+ assert.equal(dailySchedule(env,cutoff).day,'2027-01-01');
+ assert.equal((await tick(cutoff-1)).status,'before_cutoff');
+ const first=await tick(cutoff);assert.equal(first.status,'queued');
+ assert.equal((await tick(cutoff+1000)).status,'awaiting_job');
+ complete(sqlite,first.jobId,make(1));assert.equal((await tick(cutoff+2000)).status,'awaiting_review');
+ await approveNovelChapter(db,G,'soyo',first.jobId,make(1));
+ const second=await tick(cutoff+3000);assert.equal(second.chapter,2);
+ complete(sqlite,second.jobId,make(2));await approveNovelChapter(db,G,'soyo',second.jobId,make(2));
+ assert.equal((await tick(publish-1)).status,'awaiting_publish_time');assert.equal(posts.length,0);
+ assert.equal((await runNovelDailyTick({...env,COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED:'0'},{now:publish,fetcher})).status,'awaiting_manual_publication');
+ assert.equal((await tick(publish)).chapter,1);assert.equal((await tick(publish+1000)).chapter,2);
+ assert.equal(posts.length,2);assert(!posts[0].message.content.includes('明日剧情预告'));assert.match(posts[1].message.content,/明日剧情预告/);
+ assert.equal((await tick(publish+2000)).status,'completed');
+ assert.equal(await readDailyStatus(db,G,'soyo'),null);
+ assert.equal((await tick(publish+3000)).status,'day_already_completed');
+ assert.equal((await readBranchPoll(db,G,'soyo',3)).status,'open');
+ await voteBranchPoll(db,G,'soyo',3,'reader',3);
+ const next=await tick(cutoff+86400000);assert.equal(next.chapter,3);
+ const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(next.jobId).brief);
+ assert.equal(brief.main_branch_decision.choice,3);
+});
+test('daily configuration fails closed and no-vote poll follows the original outline',async()=>{
+ assert.throws(()=>dailySchedule({COMMUNITY_NOVEL_DAILY_CHAPTERS:'6'}),/invalid_daily_config/);
+ assert.throws(()=>dailySchedule({COMMUNITY_NOVEL_DAILY_CUTOFF:'20:00',COMMUNITY_NOVEL_DAILY_PUBLISH_AT:'18:00'}),/invalid_daily_config/);
+ const {env}=await forumSetup();const db=env.CHAT_DB;
+ await publishNovelChapter(env,G,'soyo',1,async(url,o)=>!o.method?Response.json({id:F,guild_id:G,type:15}):Response.json({id:T,parent_id:F,message:{id:M}}));
+ await openBranchPoll(db,G,'soyo',1,1000);
+ const p=await settleBranchPoll(db,G,'soyo',2,2000);
+ assert.equal(p.status,'settled');assert.equal(p.winner,null);
 });
