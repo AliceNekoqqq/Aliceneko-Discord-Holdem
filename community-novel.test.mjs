@@ -9,6 +9,7 @@ import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} fr
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
+import {runEditorialTick,parseEditorialReview,readEditorialStatus,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
 function setup(){
  const sqlite=new DatabaseSync(':memory:');
  const db={prepare(sql){let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
@@ -246,4 +247,65 @@ test('daily configuration fails closed and no-vote poll follows the original out
  await openBranchPoll(db,G,'soyo',1,1000);
  const p=await settleBranchPoll(db,G,'soyo',2,2000);
  assert.equal(p.status,'settled');assert.equal(p.winner,null);
+});
+
+const editorialChecks={continuity:true,characters:true,consent:true,decisions:true,prose:true,canon:true,preview:true};
+const reviewPass=()=>JSON.stringify({verdict:'pass',checks:editorialChecks,issues:[],risk_flags:[]});
+const reviewRevise=()=>JSON.stringify({verdict:'revise',checks:{...editorialChecks,prose:false},issues:['避免重复段落，增加完整情节推进。'],risk_flags:[]});
+async function editorialSetup(){
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');
+ const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'1',COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED:'1',COMMUNITY_NOVEL_AUTO_REVISE_ENABLED:'1',GEMINI_WRITER_API_KEY:'fake-key',GEMINI_WRITER_BASE_URL:'https://example.test',GEMINI_NOVEL_REVIEW_MODEL:'review-model'};
+ return {db,sqlite,env};
+}
+test('independent review uses a dedicated model, strict pass and explicit auto-approval',async()=>{
+ const {db,sqlite,env}=await editorialSetup();const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());
+ assert.equal((await runEditorialTick(env,G,'soyo',j.jobId)).status,'review_queued');
+ assert.equal((await runEditorialTick(env,G,'soyo',j.jobId)).status,'review_pending');
+ const review=await readEditorialStatus(db,G,'soyo',j.jobId);
+ assert.notEqual(review.reviewJobId,j.jobId);
+ let request;
+ await runWritingJob(env,async(url,o)=>{request=JSON.parse(o.body);return Response.json({choices:[{message:{content:reviewPass()},finish_reason:'stop'}]});});
+ assert.equal(request.model,'review-model');assert.equal(request.temperature,0.2);assert.equal(request.max_tokens,2048);
+ const brief=JSON.parse(request.messages[1].content);assert.equal(brief.purpose,REVIEW_PURPOSE);assert.equal(brief.candidate.body,JSON.parse(make()).body);
+ assert.equal((await runEditorialTick({...env,COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED:'0'},G,'soyo',j.jobId)).reason,'auto_approval_disabled');
+ assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);
+ assert.equal((await runEditorialTick(env,G,'soyo',j.jobId)).status,'auto_approved');
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,1);
+ assert.equal((await runEditorialTick(env,G,'soyo',j.jobId)).status,'source_changed');
+});
+test('one automatic rewrite preserves locked facts and must pass a fresh review',async()=>{
+ const {db,sqlite,env}=await editorialSetup();const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());
+ await runEditorialTick(env,G,'soyo',j.jobId);const first=await readEditorialStatus(db,G,'soyo',j.jobId);complete(sqlite,first.reviewJobId,reviewRevise());
+ const rev=await runEditorialTick(env,G,'soyo',j.jobId);assert.equal(rev.status,'revision_queued');
+ const context=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(rev.jobId).brief);
+ assert.equal(context.target,1);assert.equal(context.editorial_revision.issues.length,1);assert.match(context.locked_facts.join(''),/SOYO/);
+ assert.equal((await readNovelDraft(db,G,'soyo')).jobId,rev.jobId);
+ complete(sqlite,rev.jobId,make());await runEditorialTick(env,G,'soyo',rev.jobId);
+ const second=await readEditorialStatus(db,G,'soyo',rev.jobId);complete(sqlite,second.reviewJobId,reviewRevise());
+ assert.equal((await runEditorialTick(env,G,'soyo',rev.jobId)).reason,'revision_limit');
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+});
+test('malformed review, risky NPC scenes and uncertain review results require a human',async()=>{
+ assert.throws(()=>parseEditorialReview(JSON.stringify({verdict:'pass',checks:{...editorialChecks,consent:false},issues:[],risk_flags:[]})),/invalid_editorial_review/);
+ const {db,sqlite,env}=await editorialSetup();
+ const p=await applyNpc(db,G,'soyo','npc-user',npc);await confirmNpc(db,G,'soyo','npc-user',p.revision);
+ const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());await runEditorialTick(env,G,'soyo',j.jobId);
+ const r=await readEditorialStatus(db,G,'soyo',j.jobId);complete(sqlite,r.reviewJobId,'','unknown');
+ assert.equal((await runEditorialTick(env,G,'soyo',j.jobId)).status,'human_review');
+ complete(sqlite,r.reviewJobId,reviewPass());
+ assert.equal((await runEditorialTick(env,G,'soyo',j.jobId)).reason,'npc_consent_review');
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+});
+test('NPC consent withdrawal invalidates queued independent reviews; manual rejection cancels unsent review',async()=>{
+ const {db,sqlite,env}=await editorialSetup();
+ const p=await applyNpc(db,G,'soyo','npc-user',npc);await confirmNpc(db,G,'soyo','npc-user',p.revision);
+ const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());await runEditorialTick(env,G,'soyo',j.jobId);
+ const r=await readEditorialStatus(db,G,'soyo',j.jobId);
+ await withdrawNpc(db,G,'soyo','npc-user');
+ assert.equal(sqlite.prepare('SELECT status FROM ai_writing_jobs WHERE id=?').get(r.reviewJobId).status,'blocked');
+ assert.equal((await runEditorialTick(env,G,'soyo',j.jobId)).reason,'novel_cast_changed');
+ await rejectNovelDraft(db,G,'soyo',j.jobId);const next=await queueNovelChapter(db,G,'soyo');complete(sqlite,next.jobId,make());
+ await runEditorialTick(env,G,'soyo',next.jobId);const r2=await readEditorialStatus(db,G,'soyo',next.jobId);
+ await rejectNovelDraft(db,G,'soyo',next.jobId);
+ assert.equal(sqlite.prepare('SELECT status FROM ai_writing_jobs WHERE id=?').get(r2.reviewJobId).status,'blocked');
 });
