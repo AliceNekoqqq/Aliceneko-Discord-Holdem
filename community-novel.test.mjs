@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER} from './community-novel.mjs';
-import {canUseNovel,handleNovelCommand} from './community-novel-ui.mjs';
+import {canUseNovel,canParticipateNovel,handleNovelCommand} from './community-novel-ui.mjs';
+import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
+import {publishNovelChapter,resetRejectedPublication,forumPayload} from './community-novel-forum.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 function setup(){
  const sqlite=new DatabaseSync(':memory:');
@@ -73,4 +75,62 @@ test('novel commands are disabled by default and only accept the configured deve
  const {db}=setup();const result=await handleNovelCommand({...env,CHAT_DB:db},i);
  assert.match(result.data.content,/已就绪/);assert.equal(result.data.flags,64);
  assert.deepEqual(result.data.allowed_mentions,{parse:[]});
+});
+
+test('proposal voting is guild-isolated, editable, settled before generation and carried forward',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,'g','s');await createNovel(db,'other','s');
+ const id=await submitNovelProposal(db,'g','s','author','让系统发布隐藏成就');
+ await assert.rejects(submitNovelProposal(db,'g','s','author','再提交另一个提案'),/window_unavailable/);
+ await assert.rejects(queueNovelChapter(db,'g','s'),/unsettled/);
+ assert.equal(await voteNovelProposal(db,'other','s',id,'v1',1),false);
+ for(let i=0;i<5;i++)assert.equal(await voteNovelProposal(db,'g','s',id,'v'+i,1),true);
+ await voteNovelProposal(db,'g','s',id,'v0',0);await voteNovelProposal(db,'g','s',id,'v0',1);
+ await voteNovelProposal(db,'g','s',id,'v5',0);
+ assert.equal((await listNovelProposals(db,'g','s',1))[0].yes_count,5);
+ assert.equal(await closeNovelProposals(db,'g','s'),1);
+ assert.equal((await listNovelProposals(db,'g','s',1))[0].status,'approved');
+ assert.equal(await voteNovelProposal(db,'g','s',id,'v6',0),false);
+ const j=await queueNovelChapter(db,'g','s');
+ const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(j.jobId).brief);
+ assert.deepEqual(brief.approved_proposals,[{id,idea:'让系统发布隐藏成就'}]);
+ await assert.rejects(submitNovelProposal(db,'g','s','another','此时不得加入新提案'),/window_unavailable/);
+ assert.equal((await listNovelProposals(db,'other','s',1)).length,0);
+});
+test('five yes votes alone do not pass when support is below sixty percent',async()=>{
+ const {db}=setup();await createNovel(db,'g','s');const id=await submitNovelProposal(db,'g','s','author','挑战隐藏关卡');
+ for(let i=0;i<9;i++)await voteNovelProposal(db,'g','s',id,'v'+i,i<5?1:0);
+ await closeNovelProposals(db,'g','s');assert.equal((await listNovelProposals(db,'g','s',1))[0].status,'rejected');
+});
+const G='123456789012345678',F='234567890123456789',T='345678901234567890',M='456789012345678901';
+async function forumSetup(){
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');const j=await queueNovelChapter(db,G,'soyo');const raw=make();complete(sqlite,j.jobId,raw);await approveNovelChapter(db,G,'soyo',j.jobId,raw);
+ const env={CHAT_DB:db,BOT_TOKEN:'fake-token',COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F};
+ return {env,sqlite};
+}
+test('forum publishes approved prose once and blocks another guild or missing chapter',async()=>{
+ const {env}=await forumSetup();let posts=0;
+ const fetcher=async(url,o)=>{assert.equal(o.headers.Authorization,'Bot fake-token');if(!o.method)return Response.json({id:F,guild_id:G,type:15});posts++;const data=JSON.parse(o.body);assert.equal(data.message.embeds.map(e=>e.description).join(''),JSON.parse(make()).body);assert.deepEqual(data.message.allowed_mentions,{parse:[]});return Response.json({id:T,parent_id:F,message:{id:M}});};
+ await assert.rejects(publishNovelChapter(env,T,'soyo',1,fetcher),/disabled/);
+ await assert.rejects(publishNovelChapter(env,G,'soyo',2,fetcher),/not_found/);
+ const r=await publishNovelChapter(env,G,'soyo',1,fetcher);assert.equal(r.status,'published');assert.equal(r.thread_id,T);
+ assert.equal((await publishNovelChapter(env,G,'soyo',1,fetcher)).thread_id,T);assert.equal(posts,1);
+});
+test('uncertain forum write is locked and a verified rejection can be explicitly retried',async()=>{
+ let {env}=await forumSetup();let posts=0;
+ const fake=async(url,o)=>{if(!o.method)return Response.json({id:F,guild_id:G,type:15});posts++;throw Error('timeout');};
+ assert.equal((await publishNovelChapter(env,G,'soyo',1,fake)).status,'unknown');assert.equal(await resetRejectedPublication(env,G,'soyo',1),false);
+ assert.equal((await publishNovelChapter(env,G,'soyo',1,fake)).status,'unknown');assert.equal(posts,1);
+ ({env}=await forumSetup());const rejected=async(url,o)=>!o.method?Response.json({id:F,guild_id:G,type:15}):new Response('',{status:403});
+ assert.equal((await publishNovelChapter(env,G,'soyo',1,rejected)).status,'rejected');assert.equal(await resetRejectedPublication(env,G,'soyo',1),true);
+});
+test('forum validates channel type and required tag before any write; oversized chapters keep full attachment',async()=>{
+ const {env}=await forumSetup();let calls=0;const fake=async()=>{calls++;return Response.json({id:F,guild_id:G,type:15,flags:16});};
+ await assert.rejects(publishNovelChapter(env,G,'soyo',1,fake),/tag_required/);assert.equal(calls,1);
+ const body='长'.repeat(7000);const payload=forumPayload({chapter_no:1,title:'测试',body});assert.equal(await payload.body.get('files[0]').text(),'# 第001章 · 测试\n\n'+body);
+});
+test('community commands require separate enablement and a forum or its thread',()=>{
+ const env={COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F};
+ const i={guild_id:G,channel_id:T,channel:{parent_id:F},member:{user:{id:M}}};
+ assert.equal(canParticipateNovel(env,i),true);assert.equal(canParticipateNovel({...env,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'0'},i),false);
+ assert.equal(canParticipateNovel(env,{...i,guild_id:T}),false);assert.equal(canParticipateNovel(env,{...i,channel:{parent_id:M}}),false);
 });
