@@ -16,7 +16,7 @@ export function normalizeNpc(card){
 const versionSQL="COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)";
 export async function castVersion(db,g,n){scope(g,n);await initCastSchema(db);return Number((await db.prepare('SELECT '+versionSQL+' AS version').bind(g,n).first()).version);}
 const bump=(db,g,n,u,rev)=>db.prepare("INSERT INTO community_novel_cast_versions(guild_id,novel_id,version) SELECT ?,?,1 WHERE EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=? AND revision=?) ON CONFLICT(guild_id,novel_id) DO UPDATE SET version=version+1").bind(g,n,g,n,u,rev);
-const invalidate=(db,g,n,u,rev)=>db.prepare("UPDATE ai_writing_jobs SET status='blocked',draft='',error='novel_cast_changed',updated_at=? WHERE status='queued' AND id IN (SELECT pending_job FROM community_novels WHERE guild_id=? AND id=?) AND EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=? AND revision=?)").bind(Date.now(),g,n,g,n,u,rev);
+const invalidate=(db,g,n,u,rev)=>db.prepare("UPDATE ai_writing_jobs SET status='blocked',brief='{}',draft='',error='novel_cast_changed',updated_at=? WHERE status='queued' AND id IN (SELECT pending_job FROM community_novels WHERE guild_id=? AND id=?) AND EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=? AND revision=?)").bind(Date.now(),g,n,g,n,u,rev);
 export async function getNpc(db,g,n,u){scope(g,n,u);await initCastSchema(db);return db.prepare('SELECT alias,profile,status,revision FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=?').bind(g,n,u).first();}
 export async function applyNpc(db,g,n,u,card){
  scope(g,n,u);await initCastSchema(db);
