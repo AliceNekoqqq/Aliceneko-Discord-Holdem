@@ -29,7 +29,8 @@ export async function retrieveNovelMemory(db,g,n,{beforeChapter,inputs=[],exclud
   if(allowed(JSON.stringify(entry),excluded))history.push(entry);
   if(history.length===4)break;
  }
- const rewards=(await db.prepare('SELECT chapter_no,kind,name,detail FROM community_novel_rewards WHERE guild_id=? AND novel_id=? AND chapter_no<? ORDER BY chapter_no DESC,event_no DESC LIMIT 40').bind(g,n,beforeChapter).all()).results;
- const relevantRewards=rewards.filter(r=>allowed(JSON.stringify(r),excluded)).sort((a,b)=>terms.filter(t=>JSON.stringify(b).includes(t)).length-terms.filter(t=>JSON.stringify(a).includes(t)).length).slice(0,8);
+ const rewardScore=terms.length?terms.map(()=>"(instr(lower(name||' '||detail),lower(?))>0)").join('+'):'0';
+ const rewards=(await db.prepare('SELECT chapter_no,kind,name,detail,('+rewardScore+') AS relevance FROM community_novel_rewards WHERE guild_id=? AND novel_id=? AND chapter_no<? ORDER BY relevance DESC,chapter_no DESC,event_no DESC LIMIT 24').bind(...terms,g,n,beforeChapter).all()).results;
+ const relevantRewards=rewards.filter(r=>allowed(JSON.stringify(r),excluded)).slice(0,8).map(({relevance,...r})=>r);
  return {chapters:history,rewards:relevantRewards};
 }
