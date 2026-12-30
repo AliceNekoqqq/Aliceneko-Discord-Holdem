@@ -2,8 +2,10 @@
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter} from './community-novel.mjs';
 import {publishNovelChapter,resetRejectedPublication} from './community-novel-forum.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
+import {applyNpc,confirmNpc,withdrawNpc,getNpc} from './community-novel-cast.mjs';
 const str=(name,description,required=false,max_length=80)=>({type:3,name,description,required,max_length});
 const int=(name,description,required=false)=>({type:4,name,description,required,min_value:1,max_value:100000});
+const bool=(name,description)=>({type:5,name,description,required:false});
 const sub=(name,description,options=[])=>({type:1,name,description,options});
 export const novelCommandGroup={type:2,name:'小说',description:'共创小说开发测试',options:[
  sub('创建','初始化本服务器的SOYO小说'),
@@ -18,7 +20,16 @@ export const novelCommandGroup={type:2,name:'小说',description:'共创小说�
  sub('提案','提交下一章剧情提案',[str('内容','剧情建议（请勿填写现实隐私）',true,240)]),
  sub('投票','为某个提案投票，可修改',[str('编号','提案编号',true),{type:4,name:'选择',description:'赞成或反对',required:true,choices:[{name:'赞成',value:1},{name:'反对',value:0}]}]),
  sub('提案列表','查看指定章节的提案和票数',[int('章节','章节序号',true),int('页码','从第1页开始')]),
- sub('结算','关闭下一章的全部提案并统计结果')
+ sub('结算','关闭下一章的全部提案并统计结果'),
+ sub('参演','申请或修订自己的小说人物卡，提交后需本人确认',[
+ str('角色名','虚构角色名（首次申请后固定）',true,30),
+ str('性格','性格、习惯与行为倾向；勿填写真实隐私',true,120),
+ str('语气','口头禅及语言风格；勿填写真实隐私',true,100),
+ str('身份','期望的虚构身份及与主角的关系',true,100),
+ bool('搞笑','允许搞笑吃瘪（默认否）'),bool('战败','允许战败（默认否）'),bool('反派','允许反派化（默认否）'),bool('退场','允许重大退场（默认否）')]),
+ sub('我的角色','私密查看自己的角色档案及确认编号'),
+ sub('确认参演','确认将当前人物卡用于小说和 Gemini 创作',[str('编号','我的角色中显示的确认编号',true,80)]),
+ sub('退出参演','撤回后续使用授权，停止新剧情演绎')
 ]};
 const reply=content=>({type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
 export function canUseNovel(env,i){
@@ -37,15 +48,22 @@ function pageText(text,page,header){
  if(!Number.isInteger(page)||page<1||page>pages.length)return reply('页码超出范围。共 '+pages.length+' 页。');
  return reply(header+'\n第 '+page+'/'+pages.length+' 页\n\n'+pages[page-1]);
 }
+function canManageOwnCard(env,i){return /^\d{17,20}$/.test(env.COMMUNITY_NOVEL_TEST_GUILD_ID||'')&&i.guild_id===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&/^\d{17,20}$/.test(i.member?.user?.id||'')&&!i.member.user.bot;}
+function cardText(r){if(!r)return '尚未申请参演。';if(r.status==='withdrawn')return '已撤回后续使用授权；旧章节及已传输的请求不会因此自动删除。';const p=JSON.parse(r.profile);const b=p.boundaries;return '**'+p.alias+'** · '+(r.status==='active'?'已确认':'待本人确认')+'\n性格：'+p.personality+'\n语气：'+p.voice+'\n虚构身份：'+p.role+'\n演绎许可：搞笑吃瘪 '+(b.comedy?'允许':'不允许')+' / 战败 '+(b.defeat?'允许':'不允许')+' / 反派 '+(b.antagonist?'允许':'不允许')+' / 退场 '+(b.exit?'允许':'不允许')+'\n'+(r.status==='pending'?'确认编号：'+r.revision+'\n确认后，人物卡会交给 Gemini 用于小说创作，相关情节可能公开到论坛。仅填写愿意公开的虚构资料；不会读取私人聊天。':'');}
 export async function handleNovelCommand(env,i){
  const editor=canUseNovel(env,i),participant=canParticipateNovel(env,i),actionName=i.data?.options?.[0]?.options?.[0]?.name;
- if(!editor&&!(participant&&['提案','投票','提案列表','目录'].includes(actionName)))return reply('小说功能暂未向本服务器或账号开放。');
+ const selfService=['我的角色','退出参演'].includes(actionName)&&canManageOwnCard(env,i);
+ if(!editor&&!selfService&&!(participant&&['提案','投票','提案列表','目录','参演','确认参演'].includes(actionName)))return reply('小说功能暂未向本服务器或账号开放。');
  const db=env.CHAT_DB;if(!db)return reply('小说数据库尚未配置。');
  const guild=i.guild_id,id='soyo',action=i.data?.options?.[0]?.options?.[0];
  const value=name=>action?.options?.find(o=>o.name===name)?.value;
  const page=value('页码')??1;
  try{
   switch(action?.name){
+   case '参演': {const p=await applyNpc(db,guild,id,i.member.user.id,{alias:value('角色名'),personality:value('性格'),voice:value('语气'),role:value('身份'),comedy:value('搞笑'),defeat:value('战败'),antagonist:value('反派'),exit:value('退场')});return reply(cardText(p));}
+   case '我的角色': return reply(cardText(await getNpc(db,guild,id,i.member.user.id)));
+   case '确认参演': return reply(await confirmNpc(db,guild,id,i.member.user.id,value('编号'))?'人物卡已确认，可用于后续创作。':'编号无效、已确认，或活跃角色名额已满。');
+   case '退出参演': return reply(await withdrawNpc(db,guild,id,i.member.user.id)?'已撤回授权。后续生成不再使用该人物卡；旧草稿不能直接通过，旧章节及已传输请求不会自动删除。':'没有可撤回的人物卡。');
    case '发布': {const r=await publishNovelChapter(env,guild,id,value('章节'));return reply(r.status==='published'?'章节已发布：https://discord.com/channels/'+guild+'/'+r.thread_id:'发布状态：'+r.status+'。'+(r.error||'')+'。结果不明时禁止自动重试。');}
    case '发布重试': return reply(await resetRejectedPublication(env,guild,id,value('章节'))?'已解除明确失败的任务，请重新使用发布。':'未解除：只有明确被 Discord 拒绝的任务可以重试。');
    case '提案': {const p=await submitNovelProposal(db,guild,id,i.member.user.id,value('内容'));return reply('提案已提交：'+p+'。群友可用 /ai 小说 投票；每人一票，允许修改。');}
