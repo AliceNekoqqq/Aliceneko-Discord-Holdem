@@ -9,6 +9,8 @@ import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} fr
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
+import {writingSkill,SOYO_WRITING_SKILL} from './community-novel-writing-skill.mjs';
+import {deltaReference,DELTA_BASELINE} from './community-novel-delta-reference.mjs';
 import {renderNovelPanel,handleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
@@ -337,6 +339,8 @@ test('daily planner creates one independent job, then injects the matching chapt
  assert.equal((await tick()).status,'plan_pending');assert.equal(await readNovelDraft(db,G,'soyo'),null);
  let request;await runWritingJob(env,async(url,o)=>{request=JSON.parse(o.body);return Response.json({choices:[{message:{content:plannedRaw()},finish_reason:'stop'}]});});
  assert.equal(request.model,'plan-model');assert.equal(JSON.parse(request.messages[1].content).purpose,PLAN_PURPOSE);
+ assert.equal(JSON.parse(request.messages[1].content).writing_skill.version,SOYO_WRITING_SKILL.version);
+ assert(JSON.parse(request.messages[1].content).game_reference.facts.length>=2);
  assert.equal((await readDailyPlan(db,G,'soyo','2027-01-01')).plan.chapters.length,2);
  assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);
  const first=await tick();assert.equal(first.status,'queued');
@@ -398,4 +402,34 @@ test('NPC panel uses five-field modal, conservative default permissions and revi
  const pending=await getNpc(db,G,'soyo',T);assert.equal(pending.status,'pending');assert.deepEqual(JSON.parse(pending.profile).boundaries,{comedy:false,defeat:false,antagonist:false,exit:false});
  const confirm={...reader,data:{custom_id:'novel-panel:'+T+':npc_confirm:'+pending.revision}};
  assert.match((await handleNovelPanelInteraction(env,confirm)).content,/已确认/);assert.equal((await getNpc(db,G,'soyo',T)).status,'active');
+});
+
+test('SOYO writing skill is shared by all stages with role-specific guidance',()=>{
+ const stages=['writer','planner','reviewer'].map(writingSkill);
+ assert(stages.every(s=>s.version===SOYO_WRITING_SKILL.version));
+ assert.equal(new Set(stages.map(s=>s.stage_guidance)).size,3);
+ assert(stages[0].principles.some(s=>s.includes('系统奖励有多丰厚')));
+ assert.throws(()=>writingSkill('unknown'),/invalid_writing_skill_stage/);
+});
+test('game reference selects relevant official facts and does not claim current CN patch coverage',()=>{
+ const result=deltaReference(['零号大坝','航天基地','撤离点']);
+ assert(result.facts.some(f=>f.id==='dam'));assert(result.facts.some(f=>f.id==='space'));
+ assert(result.facts.some(f=>f.id==='loot'));assert(result.facts.length<=6);
+ assert(result.facts.every(f=>f.source.startsWith('https://www.playdeltaforce.com/')));
+ assert.match(result.scope,/不是国服当前版本/);
+ assert.deepEqual(deltaReference([]).facts.map(f=>f.id),['modes','factions']);
+ assert.equal(new Set(DELTA_BASELINE.map(x=>x.id)).size,DELTA_BASELINE.length);
+});
+test('chapter and independent reviewer share skill context, reviewer retrieves newly introduced game entities',async()=>{
+ const {db,sqlite,env}=await editorialSetup();
+ const j=await queueNovelChapter(db,G,'soyo','前往零号大坝');
+ const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(j.jobId).brief);
+ assert.equal(b.writing_skill.version,SOYO_WRITING_SKILL.version);
+ assert(b.game_reference.facts.some(f=>f.id==='dam'));
+ const raw=JSON.stringify({...JSON.parse(make()),title:'航天基地的谜团'});
+ complete(sqlite,j.jobId,raw);await runEditorialTick(env,G,'soyo',j.jobId);
+ const r=await readEditorialStatus(db,G,'soyo',j.jobId);
+ const review=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(r.reviewJobId).brief);
+ assert.equal(review.source_context.writing_skill.version,SOYO_WRITING_SKILL.version);
+ assert(review.game_reference.facts.some(f=>f.id==='space'));assert.match(review.review_guidance,/爽点铺垫/);
 });
