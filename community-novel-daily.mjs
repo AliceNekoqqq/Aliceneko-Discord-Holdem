@@ -2,6 +2,7 @@
 // No catch-up flood: at most one newly created batch per configured local calendar day.
 import {readNovelWork,queueNovelChapter,readNovelDraft} from './community-novel.mjs';
 import {runEditorialTick} from './community-novel-editorial.mjs';
+import {ensureDailyPlan} from './community-novel-planning.mjs';
 import {closeNovelProposals} from './community-novel-proposals.mjs';
 import {readBranchPoll,openBranchPoll,settleBranchPoll} from './community-novel-branches.mjs';
 import {initPublicationSchema,readNovelPublication,publishNovelChapter} from './community-novel-forum.mjs';
@@ -57,7 +58,15 @@ export async function runNovelDailyTick(env,{now=Date.now(),fetcher=fetch}={}){
    return {status:draft?.status==='draft'?'awaiting_review':'awaiting_job',jobStatus:draft?.status,day:run.day,chapter:work.chapter_no+1};}
   // One queue action per tick. An explicit human rejection allows regeneration; no automatic retry of uncertain jobs.
   await closeNovelProposals(db,guild,id,work.chapter_no+1);
-  const j=await queueNovelChapter(db,guild,id,'',{maxChapter:run.target_chapter,expectedChapter:work.chapter_no+1});
+  let dailyPlan=null,expectedCastVersion;
+  if(env.COMMUNITY_NOVEL_DAILY_PLAN_ENABLED==='1'){
+   const planning=await ensureDailyPlan(env,guild,id,run);
+   if(planning.status!=='plan_ready')return {...planning,day:run.day,chapter:work.chapter_no+1};
+   const chapterPlan=planning.plan.chapters.find(c=>c.chapter===work.chapter_no+1);
+   if(!chapterPlan)return {status:'plan_human_review',reason:'chapter_plan_missing'};
+   dailyPlan={...chapterPlan,arc:planning.plan.arc};expectedCastVersion=planning.version;
+  }
+  const j=await queueNovelChapter(db,guild,id,'',{maxChapter:run.target_chapter,expectedChapter:work.chapter_no+1,dailyPlan,expectedCastVersion});
   return {status:'queued',jobId:j.jobId,day:run.day,chapter:work.chapter_no+1};
  }
  if(work.chapter_no!==run.target_chapter||work.pending_job)return {status:'manual_progress_conflict'};
