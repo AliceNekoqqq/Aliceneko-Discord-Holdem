@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER} from './community-novel.mjs';
+import {canUseNovel,handleNovelCommand} from './community-novel-ui.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 function setup(){
  const sqlite=new DatabaseSync(':memory:');
@@ -23,6 +24,7 @@ test('approved canon and previous prose are carried into the next Gemini request
  assert.equal((await listNovelChapters(db,'guild-a','soyo')).length,0);
  await approveNovelChapter(db,'guild-a','soyo',jobId,raw);
  assert.equal((await readNovelChapter(db,'guild-a','soyo',1)).body,JSON.parse(raw).body);
+ assert.equal((await readNovelChapter(db,'guild-a','soyo',1)).preview,JSON.parse(raw).preview);
  const second=await queueNovelChapter(db,'guild-a','soyo','继续第一个任务');
  const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(second.jobId).brief);
  assert.equal(brief.target,2);assert.match(brief.canon.summary,/获得系统/);assert.match(brief.previous.tail,/SOYO/);assert.equal(brief.editor_directive,'继续第一个任务');assert.equal(brief.locked_facts.includes('主角：SOYO'),true);
@@ -53,4 +55,18 @@ test('invalid model structure and mismatched chapter number never update canon',
  complete(sqlite,jobId,make(2));
  await assert.rejects(approveNovelChapter(db,'g','s',jobId,make(2)),/chapter_mismatch/);
  assert.equal((await listNovelChapters(db,'g','s')).length,0);
+});
+
+test('novel commands are disabled by default and only accept the configured developer in the test guild',async()=>{
+ const user='123456789012345678',guild='987654321098765432';
+ const i={guild_id:guild,member:{user:{id:user}},data:{options:[{name:'小说',options:[{name:'创建'}]}]}};
+ const env={COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:guild,DEVELOPER_DISCORD_USER_ID:user};
+ assert.equal(canUseNovel({},i),false);
+ assert.equal(canUseNovel(env,{...i,guild_id:user}),false);
+ assert.equal(canUseNovel(env,{...i,member:{user:{id:guild}}}),false);
+ assert.equal(canUseNovel(env,i),true);
+ assert.equal((await handleNovelCommand({},i)).data.flags,64);
+ const {db}=setup();const result=await handleNovelCommand({...env,CHAT_DB:db},i);
+ assert.match(result.data.content,/已就绪/);assert.equal(result.data.flags,64);
+ assert.deepEqual(result.data.allowed_mentions,{parse:[]});
 });
