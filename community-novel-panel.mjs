@@ -48,7 +48,7 @@ function modal(i,action,title,fields){
 }
 const fields=i=>Object.fromEntries((i.data?.components||[]).flatMap(r=>r.components||[]).filter(c=>c.type===4&&typeof c.value==='string').map(c=>[c.custom_id,c.value]));
 function modalFor(i,action){
- if(action==='proposal_form')return modal(i,'proposal_submit','提交剧情提案',[{id:'idea',label:'你希望下一章发生什么？',style:2,max:240}]);
+ if(action==='proposal_form')return modal(i,'proposal_submit','提交剧情提案',[{id:'idea',label:'公开剧情提案（勿填写现实隐私）',style:2,max:240}]);
  if(action==='npc_form')return modal(i,'npc_submit','申请或修订小说人物卡',[{id:'alias',label:'角色名（首次确认后保持一致）',max:30},{id:'personality',label:'性格与行为倾向',style:2,max:120},{id:'voice',label:'语言风格与口头禅',style:2,max:100},{id:'role',label:'虚构身份及与主角关系',style:2,max:100},{id:'permissions',label:'允许项：搞笑 战败 反派 退场（空=否）',max:40,required:false}]);
  return null;
 }
