@@ -23,7 +23,7 @@ const confirmedGuard=revision=>({sql:"status='active' AND revision=?",args:[revi
 const eligible=(guard)=>"EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=? AND "+guard.sql+")";
 const remember=(db,g,n,u,guard)=>db.prepare("INSERT INTO community_novel_cast_consents(guild_id,novel_id,user_id) SELECT ?,?,? WHERE "+eligible(guard)+" ON CONFLICT(guild_id,novel_id,user_id) DO NOTHING").bind(g,n,u,g,n,u,...guard.args);
 const bump=(db,g,n,u,guard)=>db.prepare("INSERT INTO community_novel_cast_versions(guild_id,novel_id,version) SELECT ?,?,1 WHERE "+eligible(guard)+" ON CONFLICT(guild_id,novel_id) DO UPDATE SET version=version+1").bind(g,n,g,n,u,...guard.args);
-const invalidate=(db,g,n,u,guard)=>db.prepare("UPDATE ai_writing_jobs SET status='blocked',brief='{}',draft='',error='novel_cast_changed',updated_at=? WHERE status='queued' AND id IN (SELECT pending_job FROM community_novels WHERE guild_id=? AND id=?) AND "+eligible(guard)).bind(Date.now(),g,n,g,n,u,...guard.args);
+const invalidate=(db,g,n,u,guard)=>db.prepare("UPDATE ai_writing_jobs SET status='blocked',brief='{}',draft='',error='novel_cast_changed',updated_at=? WHERE status='queued' AND id IN (SELECT job_id FROM community_novel_cast_jobs WHERE guild_id=? AND novel_id=?) AND "+eligible(guard)).bind(Date.now(),g,n,g,n,u,...guard.args);
 export async function getNpc(db,g,n,u){scope(g,n,u);await initCastSchema(db);return db.prepare('SELECT alias,profile,status,revision FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=?').bind(g,n,u).first();}
 export async function applyNpc(db,g,n,u,card){
  scope(g,n,u);await initCastSchema(db);
