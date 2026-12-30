@@ -1,5 +1,6 @@
 // Forum publication is explicitly enabled and invoked by an authorized editor.
 import {readNovelChapter} from './community-novel.mjs';
+import {isCastJobCurrent} from './community-novel-cast.mjs';
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
 const schema="CREATE TABLE IF NOT EXISTS community_novel_publications(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,forum_id TEXT NOT NULL,status TEXT NOT NULL,thread_id TEXT,message_id TEXT,error TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(guild_id,novel_id,chapter_no))";
 function splitText(text,limit){const parts=[];let rest=text;while(rest.length>limit){let n=rest.lastIndexOf('\n',limit);if(n<limit/2)n=limit;if(/[\uD800-\uDBFF]/.test(rest[n-1]))n--;parts.push(rest.slice(0,n));rest=rest.slice(n);}if(rest)parts.push(rest);return parts;}
@@ -22,6 +23,7 @@ export async function publishNovelChapter(env,guild,id,number,fetcher=fetch){
  await db.prepare(schema).run();
  const find=()=>db.prepare('SELECT * FROM community_novel_publications WHERE guild_id=? AND novel_id=? AND chapter_no=?').bind(guild,id,number).first();
  let old=await find();if(old)return old;
+ if(!await isCastJobCurrent(db,guild,id,chapter.job_id))throw Error('novel_cast_changed');
  const api=(path,options={})=>fetcher('https://discord.com/api/v10'+path,{...options,headers:{...options.headers,Authorization:'Bot '+env.BOT_TOKEN},redirect:'manual',signal:AbortSignal.timeout(15000)});
  // Preflight is read-only; failure here never claims publication.
  const pre=await api('/channels/'+forum);if(!pre.ok)throw Error('novel_forum_unavailable');
@@ -29,8 +31,8 @@ export async function publishNovelChapter(env,guild,id,number,fetcher=fetch){
  if((channel.flags&16)&&!tag)throw Error('novel_forum_tag_required');
  if(tag&&!channel.available_tags?.some(t=>t.id===tag&&!t.moderated))throw Error('novel_forum_tag_invalid');
  const request=forumPayload(chapter,tag);
- const claim=await db.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,updated_at) VALUES(?,?,?,?,'sending',?) ON CONFLICT(guild_id,novel_id,chapter_no) DO NOTHING").bind(guild,id,number,forum,Date.now()).run();
- if(claim.meta?.changes!==1)return find();
+ const claim=await db.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,updated_at) SELECT ?,?,?,?,'sending',? WHERE EXISTS(SELECT 1 FROM community_novel_cast_jobs WHERE job_id=? AND guild_id=? AND novel_id=? AND version=COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)) ON CONFLICT(guild_id,novel_id,chapter_no) DO NOTHING").bind(guild,id,number,forum,Date.now(),chapter.job_id,guild,id,guild,id).run();
+ if(claim.meta?.changes!==1){const current=await find();if(current)return current;throw Error('novel_cast_changed');}
  let status='unknown',thread=null,message=null,error='network_or_response_unknown';
  try{
   const res=await api('/channels/'+forum+'/threads',{method:'POST',...request});
