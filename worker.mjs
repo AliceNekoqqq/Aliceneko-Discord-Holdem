@@ -602,7 +602,8 @@ async function handle(request,env,ctx){
       if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
       ctx.waitUntil((async()=>{
         const reply=await handleAiCommand(env,i);
-        const response=await fetch(`https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${encodeURIComponent(i.token)}/messages/@original`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(reply.data),signal:AbortSignal.timeout(10000)});
+        const {flags,...data}=reply.data; // Ephemeral state is already set by the deferred response.
+        const response=await fetch(`https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${encodeURIComponent(i.token)}/messages/@original`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(10000)});
         if(!response.ok)console.warn('novel_command_notice_failed',{status:response.status});
       })().catch(()=>console.warn('novel_command_failed')));
       return json({type:5,data:{flags:64}});
