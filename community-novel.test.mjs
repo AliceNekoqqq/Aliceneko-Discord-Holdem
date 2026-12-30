@@ -384,11 +384,11 @@ test('panel actions enforce owner, guild, editor permissions and participation b
  assert.match((await handleNovelPanelInteraction(env,reader)).content,/共创中心/);
  assert.match((await handleNovelPanelInteraction(env,{...reader,data:{custom_id:'novel-panel:'+T+':editor:0'}})).content,/权限|未开放/);
  assert.match((await handleNovelPanelInteraction(env,{...reader,data:{custom_id:'novel-panel:'+M+':editor:0'}})).content,/不属于你/);
- const form={...reader,data:{custom_id:'novel-panel:'+T+':proposal_form:0'}};
+ const form={...reader,data:{custom_id:'novel-panel:'+T+':proposal_form:1'}};
  assert.equal(novelPanelModalResponse(env,form).type,9);
  assert.equal(novelPanelModalResponse({...env,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'0'},form),null);
  assert.equal(novelPanelModalResponse(env,{...form,guild_id:T}),null);
- const submit={...reader,type:5,data:{custom_id:'novel-panel:'+T+':proposal_submit:0',components:[{components:[{type:4,custom_id:'idea',value:'调查系统奖励的来历'}]}]}};
+ const submit={...reader,type:5,data:{custom_id:'novel-panel:'+T+':proposal_submit:1',components:[{components:[{type:4,custom_id:'idea',value:'调查系统奖励的来历'}]}]}};
  assert.match((await handleNovelPanelInteraction(env,submit)).content,/提案已提交/);
  const list=await renderNovelPanel(env,reader,'proposals');assert.match(list.content,/调查系统奖励的来历/);
  const chosen=list.components[0].components[0].options[0].value;
@@ -541,4 +541,40 @@ test('locked registered forum lobby does not starve other independent posts and 
  posts=(await readManagedForum(env,G)).posts;home=posts.find(p=>p.slot==='home');
  assert.equal(home.error,null);assert.equal(sent.length,4);
  assert.match(home.rendered,/群友参演登记处/);assert.match(home.rendered,/群友提案委员会/);
+});
+test('monitor: stale chapter confirmations cannot mutate next chapter',async()=>{
+ const {db,sqlite,env:base}=await editorialSetup();const env={...base,COMMUNITY_NOVEL_FORUM_ID:F,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M};
+ const editor={type:3,guild_id:G,channel_id:F,member:{user:{id:M}}};
+ const generate=await renderNovelPanel(env,editor,'generate'),settle=await renderNovelPanel(env,editor,'settle');
+ const genId=generate.components[0].components[0].custom_id,settleId=settle.components[0].components[0].custom_id;
+ const first=await queueNovelChapter(db,G,'soyo');complete(sqlite,first.jobId,make(1));await approveNovelChapter(db,G,'soyo',first.jobId,make(1));
+ assert.match((await handleNovelPanelInteraction(env,{...editor,data:{custom_id:genId}})).content,/章节已经变化/);
+ assert.equal(await readNovelDraft(db,G,'soyo'),null);
+ assert.match((await handleNovelPanelInteraction(env,{...editor,data:{custom_id:settleId}})).content,/章节已经变化/);
+ assert.ok(await submitNovelProposal(db,G,'soyo',T,'新一轮依然可以提交提案'));
+});
+test('monitor: an old proposal modal cannot submit into next chapter',async()=>{
+ const {db,sqlite,env:base}=await editorialSetup();const env={...base,COMMUNITY_NOVEL_FORUM_ID:F,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M};
+ const reader={type:3,guild_id:G,channel_id:F,member:{user:{id:T}}};
+ const community=await renderNovelPanel(env,reader,'community');const formButton=community.components.flatMap(r=>r.components).find(b=>b.label==='提交提案');
+ const form=await novelPanelModalResponse(env,{...reader,data:{custom_id:formButton.custom_id}});
+ const first=await queueNovelChapter(db,G,'soyo');complete(sqlite,first.jobId,make(1));await approveNovelChapter(db,G,'soyo',first.jobId,make(1));
+ await handleNovelPanelInteraction(env,{...reader,type:5,data:{custom_id:form.data.custom_id,components:[{components:[{type:4,custom_id:'idea',value:'这是旧章节的提案内容'}]}]}});
+ assert.equal((await listNovelProposals(db,G,'soyo',2)).length,0);
+ await assert.rejects(submitNovelProposal(db,G,'soyo',T,'旧章节的并发提交',1),/novel_proposal_window_unavailable/);
+ assert.ok(await submitNovelProposal(db,G,'soyo',T,'新章节的有效提案',2));
+});
+
+test('closed empty proposal window is clearly labelled and disables both submission entries',async()=>{
+ const {db,env:base}=await editorialSetup();const env={...base,COMMUNITY_NOVEL_FORUM_ID:F,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M};
+ const reader={type:3,guild_id:G,channel_id:F,member:{user:{id:T}}};
+ await closeNovelProposals(db,G,'soyo');
+ for(const action of ['community','proposals']){
+  const panel=await renderNovelPanel(env,reader,action);
+  assert.match(panel.content,/提案已截止/);
+  assert.equal(panel.components.flatMap(r=>r.components).find(b=>b.label==='提交提案').disabled,true);
+ }
+ const submit=await handleNovelPanelInteraction(env,{...reader,type:5,data:{custom_id:'novel-panel:'+T+':proposal_submit:1',components:[{components:[{type:4,custom_id:'idea',value:'过期提案不得写入'}]}]}});
+ assert.match(submit.content,/提案已截止/);
+ assert.equal((await listNovelProposals(db,G,'soyo',1)).length,0);
 });
