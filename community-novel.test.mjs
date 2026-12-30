@@ -12,8 +12,9 @@ import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {writingSkill,SOYO_WRITING_SKILL} from './community-novel-writing-skill.mjs';
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
-import {renderNovelPanel,handleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction} from './community-novel-panel.mjs';
+import {renderNovelPanel,handleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
+import {mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
 import {parseDailyPlan,readDailyPlan,PLAN_PURPOSE} from './community-novel-planning.mjs';
 import {runEditorialTick,parseEditorialReview,readEditorialStatus,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
@@ -448,4 +449,77 @@ test('shared game reference fits the exact remaining budget without dropping con
  assert(fit.game_reference.facts.length<payload.game_reference.facts.length);
  assert.equal(fitGameReference(payload,[],100),null);
  assert.equal(JSON.stringify(payload).length,full);
+});
+
+test('managed forum tags preserve existing tag ids and refuse capacity or moderated conflicts',()=>{
+ const old={id:'111111111111111111',name:'已有标签',moderated:true,emoji_id:null,emoji_name:'🌟'};
+ const m=mergeForumTags([old]);assert.deepEqual(m.available[0],old);assert.equal(m.missing.length,6);
+ assert.throws(()=>mergeForumTags([{...old,name:'小说大厅'}]),/moderated/);
+ assert.throws(()=>mergeForumTags(Array.from({length:20},(_,i)=>({...old,id:String(100000000000000000n+BigInt(i)),name:'其他'+i}))),/capacity/);
+});
+async function managedSetup(){
+ const {db,sqlite,env:base}=await editorialSetup();
+ const env={...base,BOT_TOKEN:'fake',COMMUNITY_NOVEL_FORUM_ID:F,COMMUNITY_NOVEL_FORUM_MANAGEMENT_ENABLED:'1',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M};
+ const forum={id:F,guild_id:G,type:15,available_tags:[{id:'111111111111111111',name:'旧标签',moderated:false,emoji_name:'🌟'}]};
+ const threads=new Map(),sent=[],edits=[];let reject=false,unknown=false,foreignPin=false;
+ const fetcher=async(url,o)=>{
+  const path=url.replace('https://discord.com/api/v10',''),method=o.method||'GET',body=o.body?JSON.parse(o.body):null;
+  if(path==='/channels/'+F&&method==='GET')return Response.json(forum);
+  if(path==='/channels/'+F&&method==='PATCH'){
+   forum.available_tags=body.available_tags.map((t,i)=>({...t,id:t.id||String(200000000000000000n+BigInt(i))}));return Response.json(forum);
+  }
+  if(path==='/channels/'+F+'/threads'&&method==='POST'){
+   sent.push(body);if(unknown)throw Error('timeout');if(reject)return new Response('',{status:403});
+   const id=String(300000000000000000n+BigInt(sent.length)),t={id,parent_id:F,guild_id:G,flags:0,thread_metadata:{archived:false,locked:false},message:{id:String(400000000000000000n+BigInt(sent.length))}};
+   threads.set(id,t);return Response.json(t);
+  }
+  if(path==='/guilds/'+G+'/threads/active')return Response.json({threads:[...threads.values(),...(foreignPin?[{id:T,parent_id:F,flags:2}]:[])]});
+  const m=/^\/channels\/(\d+)(?:\/messages\/(\d+))?$/.exec(path),t=m&&threads.get(m[1]);
+  if(t&&m[2]&&method==='PATCH'){edits.push({thread:t.id,body});return Response.json({id:m[2]});}
+  if(t&&method==='GET')return Response.json(t);
+  if(t&&method==='PATCH'){Object.assign(t,body);return Response.json(t);}
+  throw Error('unexpected '+method+' '+path);
+ };
+ return {env,db,sqlite,forum,threads,sent,edits,fetcher,setReject:v=>reject=v,setUnknown:v=>unknown=v,setForeignPin:v=>foreignPin=v};
+}
+test('forum initialization is explicit and idempotent, preserves existing pin, and updates registered posts only',async()=>{
+ const s=await managedSetup(),{env,forum,sent,edits,fetcher}=s;
+ const tick=()=>runManagedForumTick(env,{fetcher});
+ assert.equal((await tick()).status,'inactive_or_busy');assert.equal(sent.length,0);
+ await setManagedForum(env,G,true);assert.equal((await tick()).status,'tags_updated');assert.equal(forum.available_tags.length,7);
+ s.setForeignPin(true);for(let i=0;i<12;i++)await tick();
+ const state=await readManagedForum(env,G);assert.equal(state.posts.length,4);assert.equal(sent.length,4);
+ assert.equal((await tick()).status,'pin_preserved');assert(edits.length>0);
+ assert.equal(state.posts.find(p=>p.slot==='home').status,'published');
+ assert.equal(forum.available_tags[0].name,'旧标签');
+ s.setForeignPin(false);assert.equal((await tick()).status,'pinned');
+ await setManagedForum(env,G,true);assert.equal((await tick()).status,'up_to_date');assert.equal(sent.length,4);
+ await setManagedForum(env,G,false);assert.equal((await tick()).status,'inactive_or_busy');
+});
+test('unknown forum create never repeats; explicit rejection can be reset',async()=>{
+ const s=await managedSetup(),{env,fetcher,sent}=s;const tick=()=>runManagedForumTick(env,{fetcher});
+ await setManagedForum(env,G,true);await tick();
+ s.setUnknown(true);assert.equal((await tick()).status,'unknown');s.setUnknown(false);
+ assert.equal(await resetManagedForumRejected(env,G),0);
+ s.setReject(true);assert.equal((await tick()).status,'rejected');s.setReject(false);
+ assert.equal(await resetManagedForumRejected(env,G),1);
+ for(let i=0;i<10;i++)await tick();
+ const state=await readManagedForum(env,G);assert.equal(state.posts.find(p=>p.slot==='home').status,'unknown');
+ assert.equal(sent.filter(p=>p.name.includes('连载总目录')).length,1);
+ assert.equal(state.posts.filter(p=>p.status==='published').length,3);
+});
+test('daily poll public post is published-source bound and public buttons are private and round-bound',async()=>{
+ const s=await managedSetup(),{env,db,sqlite,fetcher,sent}=s;
+ const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());await approveNovelChapter(db,G,'soyo',j.jobId,make());
+ await initPublicationSchema(db);sqlite.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?, 'soyo',1,?,'published',?,?,0)").run(G,F,T,M);
+ await openBranchPoll(db,G,'soyo',1,1000);await setManagedForum(env,G,true);
+ for(let i=0;i<14;i++)await runManagedForumTick(env,{fetcher});
+ const p=(await readManagedForum(env,G)).posts.find(x=>x.slot==='poll-2');assert(p);assert.equal(sent.filter(x=>x.name==='明日剧情 · 第 2 章').length,1);
+ const i={type:3,guild_id:G,channel_id:p.thread_id,message:{id:p.message_id},member:{user:{id:T}},data:{custom_id:'novel-public:vote-2-2'}};
+ assert.match((await handleNovelPublicInteraction(env,{...i,message:{id:F}})).content,/无效/);
+ assert.match((await handleNovelPublicInteraction(env,i)).content,/已记录/);
+ assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[0,1,0]);
+ const h=await handleNovelPublicInteraction(env,{...i,data:{custom_id:'novel-public:home'}});assert.equal(h.flags,64);assert(!h.content.includes('待审核'));
+ await settleBranchPoll(db,G,'soyo',2,2000);
+ const closed=await managedForumPayload(env,G,'poll-2');assert.match(closed.content,/已结算/);assert(!JSON.stringify(closed.components).includes('vote-2-'));
 });
