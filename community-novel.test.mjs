@@ -578,3 +578,19 @@ test('closed empty proposal window is clearly labelled and disables both submiss
  assert.match(submit.content,/提案已截止/);
  assert.equal((await listNovelProposals(db,G,'soyo',1)).length,0);
 });
+
+test('publish panel separates ready, published, rejected and unknown statuses and offers only matching actions',async()=>{
+ const {db,sqlite,env:base}=await editorialSetup();
+ const env={...base,COMMUNITY_NOVEL_FORUM_ID:F,COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',BOT_TOKEN:'fake-token',DEVELOPER_DISCORD_USER_ID:M};
+ const editor={type:3,guild_id:G,channel_id:F,member:{user:{id:M}}};
+ for(let i=1;i<=4;i++){const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make(i));await approveNovelChapter(db,G,'soyo',j.jobId,make(i));}
+ await initPublicationSchema(db);
+ const insert=sqlite.prepare('INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?,?,?,?,?,?,?,0)');
+ insert.run(G,'soyo',1,F,'published',T,M);
+ insert.run(G,'soyo',2,F,'rejected',null,null);
+ insert.run(G,'soyo',3,F,'unknown',null,null);
+ const list=await renderNovelPanel(env,editor,'publish_list');assert.match(list.content,/第 1 章.*已发布/);assert.match(list.content,/第 2 章.*明确失败/);assert.match(list.content,/第 3 章.*结果未知/);assert.match(list.content,/第 4 章.*待发布/);
+ for(const [chapter,want,not] of [[1,'阅读已发布章节',['确认发布','解除明确失败锁']],[2,'解除明确失败锁',['确认发布']],[3,'刷新状态',['确认发布','解除明确失败锁']],[4,'确认发布',['解除明确失败锁']]]){
+  const panel=await renderNovelPanel(env,editor,'publish',String(chapter));const labels=panel.components.flatMap(r=>r.components).map(c=>c.label);assert(labels.includes(want));for(const bad of not)assert(!labels.includes(bad));
+ }
+});
