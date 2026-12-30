@@ -15,8 +15,8 @@ export function normalizeNpc(card){
 }
 const versionSQL="COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)";
 export async function castVersion(db,g,n){scope(g,n);await initCastSchema(db);return Number((await db.prepare('SELECT '+versionSQL+' AS version').bind(g,n).first()).version);}
-const bump=(db,g,n)=>db.prepare("INSERT INTO community_novel_cast_versions(guild_id,novel_id,version) VALUES(?,?,1) ON CONFLICT(guild_id,novel_id) DO UPDATE SET version=version+1").bind(g,n);
-const invalidate=(db,g,n)=>db.prepare("UPDATE ai_writing_jobs SET status='blocked',draft='',error='novel_cast_changed',updated_at=? WHERE status='queued' AND id IN (SELECT pending_job FROM community_novels WHERE guild_id=? AND id=?)").bind(Date.now(),g,n);
+const bump=(db,g,n,u,rev)=>db.prepare("INSERT INTO community_novel_cast_versions(guild_id,novel_id,version) SELECT ?,?,1 WHERE EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=? AND revision=?) ON CONFLICT(guild_id,novel_id) DO UPDATE SET version=version+1").bind(g,n,g,n,u,rev);
+const invalidate=(db,g,n,u,rev)=>db.prepare("UPDATE ai_writing_jobs SET status='blocked',draft='',error='novel_cast_changed',updated_at=? WHERE status='queued' AND id IN (SELECT pending_job FROM community_novels WHERE guild_id=? AND id=?) AND EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=? AND revision=?)").bind(Date.now(),g,n,g,n,u,rev);
 export async function getNpc(db,g,n,u){scope(g,n,u);await initCastSchema(db);return db.prepare('SELECT alias,profile,status,revision FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=?').bind(g,n,u).first();}
 export async function applyNpc(db,g,n,u,card){
  scope(g,n,u);await initCastSchema(db);
@@ -26,22 +26,22 @@ export async function applyNpc(db,g,n,u,card){
  const r=await db.batch([
  db.prepare("INSERT INTO community_novel_cast(guild_id,novel_id,user_id,alias,profile,status,revision,updated_at) SELECT ?,?,?,?,?, 'pending',?,? WHERE (SELECT COUNT(*) FROM community_novel_cast WHERE guild_id=? AND novel_id=?)<24 AND NOT EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=?) ON CONFLICT(guild_id,novel_id,user_id) DO NOTHING").bind(g,n,u,p.alias,JSON.stringify(p),rev,now,g,n,g,n,u),
  db.prepare("UPDATE community_novel_cast SET profile=?,status='pending',revision=?,updated_at=? WHERE guild_id=? AND novel_id=? AND user_id=? AND alias=? AND revision<>?").bind(JSON.stringify(p),rev,now,g,n,u,p.alias,rev),
- bump(db,g,n),invalidate(db,g,n)]);
+ bump(db,g,n,u,rev),invalidate(db,g,n,u,rev)]);
  if(!(r[0].meta?.changes||r[1].meta?.changes))throw Error('novel_npc_alias_locked_or_full');
  return getNpc(db,g,n,u);
 }
 export async function confirmNpc(db,g,n,u,revision){
- scope(g,n,u);if(!key(revision))throw Error('invalid_revision');await initCastSchema(db);
+ scope(g,n,u);if(!key(revision))throw Error('invalid_revision');await initCastSchema(db);const rev=crypto.randomUUID();
  const r=await db.batch([
- db.prepare("UPDATE community_novel_cast SET status='active',updated_at=? WHERE guild_id=? AND novel_id=? AND user_id=? AND revision=? AND status='pending' AND (SELECT COUNT(*) FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND status='active')<12").bind(Date.now(),g,n,u,revision,g,n),
- bump(db,g,n),invalidate(db,g,n)]);
+ db.prepare("UPDATE community_novel_cast SET status='active',revision=?,updated_at=? WHERE guild_id=? AND novel_id=? AND user_id=? AND revision=? AND status='pending' AND (SELECT COUNT(*) FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND status='active')<12").bind(rev,Date.now(),g,n,u,revision,g,n),
+ bump(db,g,n,u,rev),invalidate(db,g,n,u,rev)]);
  return r[0].meta?.changes===1;
 }
 export async function withdrawNpc(db,g,n,u){
- scope(g,n,u);await initCastSchema(db);
+ scope(g,n,u);await initCastSchema(db);const rev=crypto.randomUUID();
  const r=await db.batch([
- db.prepare("UPDATE community_novel_cast SET status='withdrawn',profile='',revision=?,updated_at=? WHERE guild_id=? AND novel_id=? AND user_id=? AND status<>'withdrawn'").bind(crypto.randomUUID(),Date.now(),g,n,u),
- bump(db,g,n),invalidate(db,g,n)]);
+ db.prepare("UPDATE community_novel_cast SET status='withdrawn',profile='',revision=?,updated_at=? WHERE guild_id=? AND novel_id=? AND user_id=? AND status<>'withdrawn'").bind(rev,Date.now(),g,n,u),
+ bump(db,g,n,u,rev),invalidate(db,g,n,u,rev)]);
  return r[0].meta?.changes===1;
 }
 export async function readCastSnapshot(db,g,n){
