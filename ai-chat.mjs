@@ -1,3 +1,4 @@
+import {novelCommandGroup,handleNovelCommand} from './community-novel-ui.mjs';
 import {redBeanVoicePost} from './chat-voice.mjs';
 import {chatRetryButtons} from './chat-retry.mjs';
 import {HONGXIAODOU_PROMPT_PREFIX} from './hongxiaodou-prompt-prefix.mjs';
@@ -56,6 +57,7 @@ export const aiCommand = {
   options:[
     imageCommandGroup,
     modelSettingsCommand,
+    novelCommandGroup,
     {type:2,name:"记忆",description:"管理你在本服务器的 AI 对话记忆",options:[
       {type:1,name:"查看",description:"查看个人记忆状态"},
       {type:1,name:"开启",description:"保存之后与机器人的 @ 对话"},
@@ -556,6 +558,8 @@ export async function handleAiCommand(env, interaction) {
   const group = interaction.data?.options?.[0];
   const action = group?.options?.[0];
   if (!group || !action) return privateReply("使用 /ai 记忆、/ai 频道记忆 或 /ai 主持。");
+
+  if(group.name === "小说")return handleNovelCommand(env,interaction);
 
   if(group.name === "关系")return handleRelationshipCommand(db,interaction,action,await memberSetting(db,guildId,userId),await readLongMemory(db,guildId,userId));
 
