@@ -10,7 +10,8 @@ import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBra
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {writingSkill,SOYO_WRITING_SKILL} from './community-novel-writing-skill.mjs';
-import {deltaReference,DELTA_BASELINE} from './community-novel-delta-reference.mjs';
+import {deltaReference,DELTA_REFERENCE_VERSION} from './community-novel-delta-reference.mjs';
+import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
 import {renderNovelPanel,handleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
@@ -338,7 +339,7 @@ test('daily planner creates one independent job, then injects the matching chapt
  const p=await tick();assert.equal(p.status,'plan_queued');
  assert.equal((await tick()).status,'plan_pending');assert.equal(await readNovelDraft(db,G,'soyo'),null);
  let request;await runWritingJob(env,async(url,o)=>{request=JSON.parse(o.body);return Response.json({choices:[{message:{content:plannedRaw()},finish_reason:'stop'}]});});
- assert.equal(request.model,'plan-model');assert.equal(JSON.parse(request.messages[1].content).purpose,PLAN_PURPOSE);
+ assert.equal(request.model,'plan-model');assert.equal(JSON.parse(request.messages[1].content).purpose,PLAN_PURPOSE);assert.equal(JSON.parse(request.messages[1].content).game_reference.version,DELTA_FORCE_KB_VERSION);
  assert.equal(JSON.parse(request.messages[1].content).writing_skill.version,SOYO_WRITING_SKILL.version);
  assert(JSON.parse(request.messages[1].content).game_reference.facts.length>=2);
  assert.equal((await readDailyPlan(db,G,'soyo','2027-01-01')).plan.chapters.length,2);
@@ -411,25 +412,28 @@ test('SOYO writing skill is shared by all stages with role-specific guidance',()
  assert(stages[0].principles.some(s=>s.includes('系统奖励有多丰厚')));
  assert.throws(()=>writingSkill('unknown'),/invalid_writing_skill_stage/);
 });
-test('game reference selects relevant official facts and does not claim current CN patch coverage',()=>{
+test('game reference uses the sourced Chinese-first corpus and hard context budget',()=>{
  const result=deltaReference(['零号大坝','航天基地','撤离点']);
- assert(result.facts.some(f=>f.id==='dam'));assert(result.facts.some(f=>f.id==='space'));
- assert(result.facts.some(f=>f.id==='loot'));assert(result.facts.length<=6);
- assert(result.facts.every(f=>f.source.startsWith('https://www.playdeltaforce.com/')));
- assert.match(result.scope,/不是国服当前版本/);
- assert.deepEqual(deltaReference([]).facts.map(f=>f.id),['modes','factions']);
- assert.equal(new Set(DELTA_BASELINE.map(x=>x.id)).size,DELTA_BASELINE.length);
+ assert.equal(result.version,DELTA_FORCE_KB_VERSION);assert.equal(DELTA_REFERENCE_VERSION,DELTA_FORCE_KB_VERSION);
+ assert(result.facts.some(f=>f.id==='map-dam'));assert(result.facts.some(f=>f.id==='map-space'));
+ assert(result.facts.some(f=>f.id==='operation-extract'));assert(result.facts.length<=12);
+ assert(JSON.stringify(result).length<=2400);assert.match(result.scope,/国服中文写作优先/);
+ for(const f of result.facts)assert(lookupDeltaForceFact(f.id).source_ids.every(id=>deltaForceSource(id)?.url.startsWith('https://')));
+ const precise=deltaReference(['赛伊德','深蓝']);
+ assert(precise.facts.some(f=>f.id==='boss-saeed'));assert(precise.facts.some(f=>f.id==='op-shield'));
+ const core=deltaReference([]);assert(core.facts.some(f=>f.id==='mode-operations'));assert(core.facts.some(f=>f.id==='mode-warfare'));
 });
 test('chapter and independent reviewer share skill context, reviewer retrieves newly introduced game entities',async()=>{
  const {db,sqlite,env}=await editorialSetup();
  const j=await queueNovelChapter(db,G,'soyo','前往零号大坝');
  const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(j.jobId).brief);
  assert.equal(b.writing_skill.version,SOYO_WRITING_SKILL.version);
- assert(b.game_reference.facts.some(f=>f.id==='dam'));
+ assert(b.game_reference.facts.some(f=>f.id==='map-dam'));assert.equal(b.game_reference.version,DELTA_FORCE_KB_VERSION);
  const raw=JSON.stringify({...JSON.parse(make()),title:'航天基地的谜团'});
  complete(sqlite,j.jobId,raw);await runEditorialTick(env,G,'soyo',j.jobId);
  const r=await readEditorialStatus(db,G,'soyo',j.jobId);
  const review=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(r.reviewJobId).brief);
  assert.equal(review.source_context.writing_skill.version,SOYO_WRITING_SKILL.version);
- assert(review.game_reference.facts.some(f=>f.id==='space'));assert.match(review.review_guidance,/爽点铺垫/);
+ assert(review.game_reference.facts.some(f=>f.id==='map-space'));assert.equal(review.game_reference.version,DELTA_FORCE_KB_VERSION);assert.match(review.review_guidance,/爽点铺垫/);
 });
+
