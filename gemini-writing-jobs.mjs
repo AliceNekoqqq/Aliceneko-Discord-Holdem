@@ -12,7 +12,7 @@ export async function runWritingJob(env,fetcher=fetch){
   const brief=JSON.parse(job.brief);
   const novelJob=job.id.startsWith('novel-')&&brief.purpose==='群友共创连载：只写下一章，不发布。';
   const reviewJob=job.id.startsWith('novel-review-')&&brief.purpose==='群友共创连载：独立审稿，不写正文。';
-  if(reviewJob&&env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED!=='1')throw Error('invalid_review_disabled');
+  if(reviewJob&&(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED!=='1'))throw Error('invalid_review_disabled');
   if(!brief.purpose||!brief.requirements||!brief.locked_facts||job.brief.length>(reviewJob?48000:novelJob?24000:16000))throw Error('invalid_brief');
   let base=String(env.GEMINI_WRITER_BASE_URL||'').replace(/\/+$/,'');if(!base.startsWith('https://'))throw Error('invalid_base_url');
   const url=base.endsWith('/chat/completions')?base:base+(base.endsWith('/v1')?'/chat/completions':'/v1/chat/completions');
@@ -22,7 +22,8 @@ export async function runWritingJob(env,fetcher=fetch){
   if(!r.ok)throw Error(`http_${r.status}`);
   const result=await r.json();draft=result.choices?.[0]?.message?.content;
   if(typeof draft!=='string'||!draft.trim()||draft.length>24000||draft.includes(key)){draft='';throw Error('invalid_or_sensitive_draft');}
-  status=result.choices[0].finish_reason==='length'?'needs_revision':'draft';
+  status=result.choices[0].finish_reason==='length'?'needs_revision':reviewJob&&result.choices[0].finish_reason!=='stop'?'blocked':'draft';
+  if(reviewJob&&status==='blocked'){draft='';error='invalid_review_finish_reason';}
  }catch(e){error=/^(http_\d+|invalid_[a-z_]+)$/.test(e.message)?e.message:'network_result_unknown_may_be_billed';if(error==='network_result_unknown_may_be_billed')status='unknown';}
  await db.prepare('UPDATE ai_writing_jobs SET status=?,draft=?,error=?,updated_at=? WHERE id=?').bind(status,draft,error,Date.now(),job.id).run();
  return {id:job.id,status,error};
