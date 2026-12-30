@@ -6,6 +6,7 @@ import {initCastSchema,readCastSnapshot,isCastJobCurrent} from './community-nove
 import {initBranchSchema,normalizeBranchOptions,readBranchPoll} from './community-novel-branches.mjs';
 
 const SCHEMA=[
+ "CREATE TABLE IF NOT EXISTS community_novel_reviews(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,source_job_id TEXT PRIMARY KEY,review_job_id TEXT NOT NULL UNIQUE,revision_job_id TEXT UNIQUE,created_at INTEGER NOT NULL)",
  "CREATE TABLE IF NOT EXISTS community_novels(guild_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,bible TEXT NOT NULL,canon TEXT NOT NULL,chapter_no INTEGER NOT NULL DEFAULT 0,pending_job TEXT,PRIMARY KEY(guild_id,id))",
  "CREATE TABLE IF NOT EXISTS community_novel_chapters(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,job_id TEXT NOT NULL UNIQUE,title TEXT NOT NULL,body TEXT NOT NULL,canon TEXT NOT NULL,preview TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(guild_id,novel_id,chapter_no))",
  "CREATE TABLE IF NOT EXISTS community_novel_rewards(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,event_no INTEGER NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,detail TEXT NOT NULL,PRIMARY KEY(guild_id,novel_id,chapter_no,event_no))"
@@ -111,8 +112,11 @@ export async function approveNovelChapter(db,guild,id,jobId,reviewedRaw){
 // Release failed/rejected drafts without deleting their audit record; never release an active request.
 export async function rejectNovelDraft(db,guild,id,jobId){
  await initNovelSchema(db);identifier(guild);identifier(id);identifier(jobId);
- const r=await db.prepare("UPDATE community_novels SET pending_job=NULL WHERE guild_id=? AND id=? AND pending_job=? AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status IN ('draft','needs_revision','blocked','unknown'))").bind(guild,id,jobId,jobId).run();
- return r.meta?.changes===1;
+ const r=await db.batch([
+  db.prepare("UPDATE community_novels SET pending_job=NULL WHERE guild_id=? AND id=? AND pending_job=? AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status IN ('draft','needs_revision','blocked','unknown'))").bind(guild,id,jobId,jobId),
+  db.prepare("UPDATE ai_writing_jobs SET status='blocked',brief='{}',draft='',error='novel_source_rejected',updated_at=? WHERE status='queued' AND id IN (SELECT review_job_id FROM community_novel_reviews WHERE guild_id=? AND novel_id=? AND source_job_id=?) AND NOT EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND pending_job=?)").bind(Date.now(),guild,id,jobId,guild,id,jobId)
+ ]);
+ return r[0].meta?.changes===1;
 }
 export async function listNovelChapters(db,guild,id){
  await initNovelSchema(db);return (await db.prepare('SELECT chapter_no,title FROM community_novel_chapters WHERE guild_id=? AND novel_id=? ORDER BY chapter_no').bind(identifier(guild),identifier(id)).all()).results;
