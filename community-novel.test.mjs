@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER} from './community-novel.mjs';
+import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards} from './community-novel.mjs';
 import {canUseNovel,canParticipateNovel,handleNovelCommand} from './community-novel-ui.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
 import {publishNovelChapter,resetRejectedPublication,forumPayload} from './community-novel-forum.mjs';
+import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} from './community-novel-cast.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 function setup(){
  const sqlite=new DatabaseSync(':memory:');
  const db={prepare(sql){let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
  return {db,sqlite};
 }
-const make=(chapter=1)=>JSON.stringify({chapter,title:'觉醒',body:'SOYO睁开了眼睛。系统提示响起。'.repeat(180),canon:{summary:'SOYO获得系统，但还没有完成首个任务。',world:['首个任务尚未完成'],cast:['SOYO：系统宿主'],threads:['系统来历未知']},preview:'明日，首个任务。'});
+const make=(chapter=1)=>JSON.stringify({chapter,title:'觉醒',body:'SOYO睁开了眼睛。系统提示响起。'.repeat(180),canon:{summary:'SOYO获得系统，但还没有完成首个任务。',world:['首个任务尚未完成'],cast:['SOYO：系统宿主'],threads:['系统来历未知']},preview:'明日，首个任务。',reward_events:[]});
 function complete(sqlite,id,raw=make(),status='draft'){sqlite.prepare('UPDATE ai_writing_jobs SET status=?,draft=? WHERE id=?').run(status,raw,id);}
 test('approved canon and previous prose are carried into the next Gemini request',async()=>{
  const {db,sqlite}=setup();await createNovel(db,'guild-a','soyo');
@@ -133,4 +134,51 @@ test('community commands require separate enablement and a forum or its thread',
  const i={guild_id:G,channel_id:T,channel:{parent_id:F},member:{user:{id:M}}};
  assert.equal(canParticipateNovel(env,i),true);assert.equal(canParticipateNovel({...env,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'0'},i),false);
  assert.equal(canParticipateNovel(env,{...i,guild_id:T}),false);assert.equal(canParticipateNovel(env,{...i,channel:{parent_id:M}}),false);
+});
+
+const npc={alias:'小鱼',personality:'冷静、嘴硬、重视队友',voice:'短句，不讲大道理',role:'虚构的后勤分析员',comedy:true};
+test('NPC profile requires the owner to confirm an exact revision and defaults to conservative boundaries',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,'g','s');await createNovel(db,'other','s');
+ assert.throws(()=>normalizeNpc({...npc,alias:'ＳＯＹＯ'}),/invalid_npc_alias/);
+ const p=await applyNpc(db,'g','s','u',npc);assert.equal(p.status,'pending');
+ assert.equal(await confirmNpc(db,'g','s','other',p.revision),false);
+ assert.equal(await confirmNpc(db,'other','s','u',p.revision),false);
+ assert.equal((await readCastSnapshot(db,'g','s')).active.length,0);
+ assert.equal(await confirmNpc(db,'g','s','u',p.revision),true);
+ assert.equal(await confirmNpc(db,'g','s','u',p.revision),false);
+ const j=await queueNovelChapter(db,'g','s');
+ const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(j.jobId).brief);
+ assert.equal(b.npc_profiles[0].alias,'小鱼');assert.deepEqual(b.npc_profiles[0].boundaries,{comedy:true,defeat:false,antagonist:false,exit:false});
+ assert.equal(b.npc_profiles[0].user_id,undefined);
+ assert.equal((await readCastSnapshot(db,'other','s')).active.length,0);
+});
+test('withdrawal blocks queued jobs and stale drafts, excludes aliases from the next request',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,'g','s');
+ const p=await applyNpc(db,'g','s','u',npc);await confirmNpc(db,'g','s','u',p.revision);
+ let j=await queueNovelChapter(db,'g','s');
+ assert.equal(await withdrawNpc(db,'g','s','u'),true);assert.equal((await getNpc(db,'g','s','u')).profile,'');
+ assert.equal((await readNovelDraft(db,'g','s')).status,'blocked');
+ assert.equal(await rejectNovelDraft(db,'g','s',j.jobId),true);
+ j=await queueNovelChapter(db,'g','s');
+ const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(j.jobId).brief);
+ assert.deepEqual(b.npc_profiles,[]);assert.deepEqual(b.excluded_aliases,['小鱼']);assert(!JSON.stringify(b).includes(npc.personality));
+ complete(sqlite,j.jobId);
+ const p2=await applyNpc(db,'g','s','u',npc);await confirmNpc(db,'g','s','u',p2.revision);
+ await assert.rejects(approveNovelChapter(db,'g','s',j.jobId,make()),/cast_changed/);
+ assert.equal((await listNovelChapters(db,'g','s')).length,0);
+});
+test('reward events are recorded only after approval and included in later context',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,'g','s');const j=await queueNovelChapter(db,'g','s');
+ const raw=JSON.stringify({...JSON.parse(make()),reward_events:[{kind:'成就',name:'舍小群，为大业',detail:'本章获得隐藏成就'}]});
+ complete(sqlite,j.jobId,raw);assert.deepEqual(await listNovelRewards(db,'g','s'),[]);
+ await approveNovelChapter(db,'g','s',j.jobId,raw);
+ assert.equal((await listNovelRewards(db,'g','s'))[0].name,'舍小群，为大业');
+ const second=await queueNovelChapter(db,'g','s');
+ const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(second.jobId).brief);
+ assert.equal(b.recent_rewards[0].name,'舍小群，为大业');
+ assert.throws(()=>parseChapter(JSON.stringify({...JSON.parse(raw),reward_events:[{kind:'bad',name:'x',detail:'y'}]})),/invalid_reward_kind/);
+});
+test('unpublished chapters are held after a cast authorization change',async()=>{
+ const {env}=await forumSetup();const p=await applyNpc(env.CHAT_DB,G,'soyo','user',npc);await confirmNpc(env.CHAT_DB,G,'soyo','user',p.revision);
+ let called=false;await assert.rejects(publishNovelChapter(env,G,'soyo',1,async()=>{called=true;throw Error('unexpected');}),/cast_changed/);assert.equal(called,false);
 });
