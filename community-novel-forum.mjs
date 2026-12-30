@@ -21,7 +21,7 @@ export function forumPayload(chapter,tag,options=[]){
 export async function initPublicationSchema(db){await db.prepare(schema).run();}
 export async function readNovelPublication(db,guild,id,number){await initPublicationSchema(db);return db.prepare('SELECT * FROM community_novel_publications WHERE guild_id=? AND novel_id=? AND chapter_no=?').bind(guild,id,number).first();}
 export async function publishNovelChapter(env,guild,id,number,fetcher=fetch,{includeBranchOptions=false}={}){
- const forum=String(env.COMMUNITY_NOVEL_FORUM_ID||''),tag=String(env.COMMUNITY_NOVEL_CHAPTER_TAG_ID||''),db=env.CHAT_DB;
+ const forum=String(env.COMMUNITY_NOVEL_FORUM_ID||''),db=env.CHAT_DB;let tag=String(env.COMMUNITY_NOVEL_CHAPTER_TAG_ID||'');
  if(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_PUBLISH_ENABLED!=='1'||!snow(guild)||guild!==env.COMMUNITY_NOVEL_TEST_GUILD_ID||!snow(forum)||!db||!env.BOT_TOKEN||(tag&&!snow(tag)))throw Error('novel_publish_disabled');
  const chapter=await readNovelChapter(db,guild,id,number);if(!chapter)throw Error('novel_chapter_not_found');
  await db.prepare(schema).run();
@@ -32,6 +32,7 @@ export async function publishNovelChapter(env,guild,id,number,fetcher=fetch,{inc
  // Preflight is read-only; failure here never claims publication.
  const pre=await api('/channels/'+forum);if(!pre.ok)throw Error('novel_forum_unavailable');
  const channel=await pre.json();if(channel.id!==forum||channel.guild_id!==guild||channel.type!==15)throw Error('novel_forum_mismatch');
+ if(!tag&&env.COMMUNITY_NOVEL_FORUM_MANAGEMENT_ENABLED==='1')tag=channel.available_tags?.find(t=>t.name==='小说正文'&&!t.moderated)?.id||'';
  if((channel.flags&16)&&!tag)throw Error('novel_forum_tag_required');
  if(tag&&!channel.available_tags?.some(t=>t.id===tag&&!t.moderated))throw Error('novel_forum_tag_invalid');
  const options=includeBranchOptions?await readNovelBranchOptions(db,guild,id,number):[];
