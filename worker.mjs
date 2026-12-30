@@ -11,7 +11,8 @@ import {duelCommand,devilCommand} from './duel-roulette-ui.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {runNovelDailyTick} from './community-novel-daily.mjs';
 import {handleNovelBranchButton} from './community-novel-ui.mjs';
-import {isNovelPanelInteraction,novelPanelModalResponse,handleNovelPanelInteraction} from './community-novel-panel.mjs';
+import {isNovelPanelInteraction,novelPanelModalResponse,handleNovelPanelInteraction,handleNovelPublicInteraction} from './community-novel-panel.mjs';
+import {runManagedForumTick} from './community-novel-managed-forum.mjs';
 import {flowerInteraction,finishFlower} from './flower-ui.mjs';
 import {registerCommands,commandInventory,sameCommand} from './command-registration.mjs';
 import {CityPanel} from './city-panel.mjs';
@@ -547,6 +548,11 @@ async function handle(request,env,ctx){
   if(i?.type===1)return json({type:1});
   if(i?.application_id!==env.DISCORD_APPLICATION_ID)return new Response('Wrong application',{status:403});
   if(![2,3,5].includes(i.type)||!/^\d+$/.test(i.channel_id||'')||!/^\d+$/.test(i.guild_id||''))return json(privateReply('请在服务器文字频道内使用。'));
+  if(i.type===3&&i.data?.custom_id?.startsWith('novel-public:')){
+    if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
+    ctx.waitUntil(handleNovelPublicInteraction(env,i).then(({flags,...data})=>patchImageCommand(env,i,data)).catch(()=>console.warn('novel_public_entry_failed')));
+    return json({type:5,data:{flags:64}});
+  }
   if(isNovelPanelInteraction(i)){
     if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
     const modal=novelPanelModalResponse(env,i);if(modal)return json(modal);
@@ -646,7 +652,7 @@ export default {
     const headers=new Headers(response.headers);for(const [key,value]of Object.entries({'Cache-Control':asset?response.headers.get('Cache-Control'):'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'}))headers.set(key,value);
     return new Response(response.body,{status:response.status,headers});
   },
-  async scheduled(event,env,ctx){ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('ugc-global-catalog-v1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'ugcCatalogBootstrap'})}).then(async r=>{const d=await r.json();if(d.error)console.warn('ugc_catalog_backfill_pending');}).catch(()=>console.warn('ugc_catalog_backfill_pending')));ctx.waitUntil(runWritingJob(env).catch(e=>console.warn('writing_job_failed',{reason:e.name})));ctx.waitUntil(runNovelDailyTick(env).catch(e=>console.warn('novel_daily_tick_failed',{reason:e.name})));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-emojis')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'appEmojis'})}));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-registration-city1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'register'})}));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-discord-gateway')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'gatewayEnsure',expectedChatConfig:{baseUrl:env.GEMINI_API_BASE_URL||'',model:env.GEMINI_MODEL||'',persona:[env.GEMINI_PERSONA,env.GEMINI_PERSONA_CONT].filter(v=>v!=null).join('')}})}));}
+  async scheduled(event,env,ctx){ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('ugc-global-catalog-v1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'ugcCatalogBootstrap'})}).then(async r=>{const d=await r.json();if(d.error)console.warn('ugc_catalog_backfill_pending');}).catch(()=>console.warn('ugc_catalog_backfill_pending')));ctx.waitUntil(runWritingJob(env).catch(e=>console.warn('writing_job_failed',{reason:e.name})));ctx.waitUntil(runNovelDailyTick(env).catch(e=>console.warn('novel_daily_tick_failed',{reason:e.name})));ctx.waitUntil(runManagedForumTick(env).then(r=>{if(r.error)console.warn('novel_forum_maintenance',{status:r.status,error:r.error});}).catch(e=>console.warn('novel_forum_maintenance_failed',{reason:e.name})));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-emojis')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'appEmojis'})}));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-registration-city1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'register'})}));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-discord-gateway')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'gatewayEnsure',expectedChatConfig:{baseUrl:env.GEMINI_API_BASE_URL||'',model:env.GEMINI_MODEL||'',persona:[env.GEMINI_PERSONA,env.GEMINI_PERSONA_CONT].filter(v=>v!=null).join('')}})}));}
 };
 
 
