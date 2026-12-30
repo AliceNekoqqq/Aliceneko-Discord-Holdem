@@ -51,8 +51,8 @@ export async function runNovelDailyTick(env,{now=Date.now(),fetcher=fetch}={}){
  if(work.chapter_no<run.target_chapter){
   if(work.pending_job){const draft=await readNovelDraft(db,guild,id);return {status:draft?.status==='draft'?'awaiting_review':'awaiting_job',jobStatus:draft?.status,day:run.day,chapter:work.chapter_no+1};}
   // One queue action per tick. An explicit human rejection allows regeneration; no automatic retry of uncertain jobs.
-  await closeNovelProposals(db,guild,id);
-  const j=await queueNovelChapter(db,guild,id);
+  await closeNovelProposals(db,guild,id,work.chapter_no+1);
+  const j=await queueNovelChapter(db,guild,id,'',{maxChapter:run.target_chapter,expectedChapter:work.chapter_no+1});
   return {status:'queued',jobId:j.jobId,day:run.day,chapter:work.chapter_no+1};
  }
  if(work.chapter_no!==run.target_chapter||work.pending_job)return {status:'manual_progress_conflict'};
