@@ -9,6 +9,7 @@ import {initPublicationSchema,readNovelPublication} from './community-novel-foru
 import {readDailyStatus} from './community-novel-daily.mjs';
 import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 import {styleNovelSurface} from './community-novel-appearance.mjs';
+import {writerDiagnosticConfig,runWriterDiagnostic,formatWriterDiagnostic} from './community-novel-writer-diagnostics.mjs';
 const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
 const P='novel-panel:',uid=i=>i.member?.user?.id;
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
@@ -30,7 +31,7 @@ function parse(i){
  return m&&m[1]===uid(i)?{action:m[2],arg:m[3]}:null;
 }
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set(['editor','status','outline','draft','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
+const editorActions=new Set(['writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(editorActions.has(action))return canUseNovel(env,i);
@@ -229,8 +230,16 @@ async function renderPanel(env,i,action='home',arg='0'){
    row(button(i,'连载状态','status'),button(i,'今日大纲','outline',1),button(i,'初始化','create')),
    row(button(i,'生成下一章','generate',0,w&&!w.pending_job?1:2),button(i,'审稿','draft',1,w?.pending_job?1:2),button(i,'发布管理','publish_list',1)),
    row(button(i,'结算提案','settle'),button(i,'开启主线','branch_open'),button(i,'结算主线','branch_close')),
-   row(button(i,'论坛初始化与维护','forum_admin')),nav(i,true)]);
+   row(button(i,'论坛初始化与维护','forum_admin'),button(i,'写作 API 诊断','writer_diag')),nav(i,true)]);
  }
+ if(action==='writer_diag'||action==='writer_models'||action==='writer_generate_yes'){
+  const config=writerDiagnosticConfig(env);
+  const result=action==='writer_diag'?null:await runWriterDiagnostic(env,g,action==='writer_models'?'models':'generate');
+  return base(formatWriterDiagnostic(config,result),[
+   row(button(i,'检测模型列表','writer_models',0,2,!config.keyConfigured||!config.endpointConfigured),button(i,'最小生成测试','writer_generate',0,1,!config.keyConfigured||!config.endpointConfigured)),
+   row(button(i,'刷新配置','writer_diag'),button(i,'返回控制台','editor'))]);
+ }
+ if(action==='writer_generate')return confirm(i,'确认使用当前正文模型发起一次最小生成请求？最多 32 输出 token，可能产生少量费用。不生成或修改小说稿件。','writer_generate_yes',0,'writer_diag');
  if(action==='forum_admin'||action==='forum_logs')return forumPanel(env,i,action==='forum_logs');
  if(action==='forum_start')return confirm(i,'确认在配置的真实论坛新增所需标签及公开功能帖，并启用周期维护？不会删除现有内容。','forum_start_yes',0,'forum_admin');
  if(action==='forum_start_yes'){await setManagedForum(env,g,true);return forumPanel(env,i,false,'已启用论坛维护，定时任务将逐项处理。');}
