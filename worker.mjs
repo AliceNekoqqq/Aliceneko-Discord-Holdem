@@ -11,7 +11,7 @@ import {duelCommand,devilCommand} from './duel-roulette-ui.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {runNovelDailyTick} from './community-novel-daily.mjs';
 import {handleNovelBranchButton} from './community-novel-ui.mjs';
-import {isNovelPanelInteraction,novelPanelModalResponse,handleNovelPanelInteraction,handleNovelPublicInteraction,isNovelReviewClick,respondNovelReviewClick} from './community-novel-panel.mjs';
+import {isNovelPanelInteraction,novelPanelModalResponse,handleNovelPanelInteraction,handleNovelPublicInteraction,isNovelReviewClick,respondNovelReviewClick,respondNovelReviewSlash} from './community-novel-panel.mjs';
 import {runManagedForumTick} from './community-novel-managed-forum.mjs';
 import {NOVEL_MONITOR_PATH,handleNovelMonitor} from './community-novel-monitor.mjs';
 import {flowerInteraction,finishFlower} from './flower-ui.mjs';
@@ -625,6 +625,7 @@ async function handle(request,env,ctx){
     const group=i.data.options?.[0],action=group?.options?.[0];
     if(group?.name==='小说'){
       if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
+      if(action?.name==='审稿')return json(await respondNovelReviewSlash(env,i,action.options?.find(o=>o.name==='页码')?.value??1,ctx,data=>patchImageCommand(env,i,data)));
       ctx.waitUntil((async()=>{
         const reply=await handleAiCommand(env,i);
         const {flags,...data}=reply.data; // Ephemeral state is already set by the deferred response.

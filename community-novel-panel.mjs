@@ -1,7 +1,7 @@
 // Private, owner-bound novel navigation using native Discord components.
 import {canUseNovel,canParticipateNovel,canManageOwnCard,handleNovelCommand,readNovelReviewPage,branchText,cardText} from './community-novel-ui.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
-import {readNovelWork,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter} from './community-novel.mjs';
+import {readNovelWork,readNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter} from './community-novel.mjs';
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals,isProposalWindowClosed} from './community-novel-proposals.mjs';
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
@@ -26,6 +26,9 @@ const back=(i,page='home')=>row(button(i,'返回',''+page));
 const pager=(i,action,page,total)=>row(button(i,'上一页',action,page-1,2,page<=1),button(i,page+'/'+total,action,page,2,true),button(i,'下一页',action,page+1,2,page>=total));
 const select=(i,action,options,placeholder)=>row({type:3,custom_id:cid(i,action),placeholder,min_values:1,max_values:1,options});
 const option=(label,value,description)=>({label:safe(label,100),value:String(value),...(description?{description:safe(description,100)}:{})});
+// Compact job-bound references keep Discord custom_id below 100 characters even for recovered job IDs.
+async function draftRef(jobId){const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(jobId)));return 'j-'+Array.from(bytes.slice(0,12),b=>b.toString(16).padStart(2,'0')).join('');}
+async function resolveDraftRef(db,g,n,arg){const j=await readNovelDraft(db,g,n);return j&&(arg===j.jobId||arg===await draftRef(j.jobId))?j:null;}
 function parse(i){
  // Leave room for a 20-digit owner and approve_yes within Discord's 100-character limit.
  const m=/^novel-panel:(\d{17,20}):([a-z_]{1,24}):([a-zA-Z0-9_-]{1,55})$/.exec(i.data?.custom_id||'');
@@ -266,16 +269,16 @@ async function renderPanel(env,i,action='home',arg='0'){
   const m=/第 (\d+)\/(\d+) 页/.exec(r.data.content),components=[];
   if(m)components.push(pager(i,action,Number(m[1]),Number(m[2])));
   if(review){
-   const j=review.job;
-   if(j?.status==='draft'&&r.data.content.includes(j.jobId))components.push(row(button(i,'批准当前稿件','approve',j.jobId,3,!review.valid),button(i,'退回','reject',j.jobId,4)));
-   else if(j?.status==='needs_revision')components.push(row(button(i,'恢复完整稿','recover',j.jobId,1,!review.valid),button(i,'退回截断稿','reject',j.jobId,4)));
-   else if(j&&['blocked','unknown'].includes(j.status))components.push(row(button(i,'退回失败任务','reject',j.jobId,4)));
+   const j=review.job,ref=j?await draftRef(j.jobId):null;
+   if(j?.status==='draft'&&r.data.content.includes(j.jobId))components.push(row(button(i,'批准当前稿件','approve',ref,3,!review.valid),button(i,'退回','reject',ref,4)));
+   else if(j?.status==='needs_revision')components.push(row(button(i,'恢复完整稿','recover',ref,1,!review.valid),button(i,'退回截断稿','reject',ref,4)));
+   else if(j&&['blocked','unknown'].includes(j.status))components.push(row(button(i,'退回失败任务','reject',ref,4)));
   }
   components.push(row(button(i,'刷新',action,page),button(i,'返回控制台','editor')));
   return base(r.data.content,components);
  }
  if(action==='recover'){
-  const ok=await recoverCompleteNovelDraft(db,g,n,arg);
+  const j=await resolveDraftRef(db,g,n,arg);const ok=j?await recoverCompleteNovelDraft(db,g,n,j.jobId):false;
   return base(ok?'完整稿已恢复为待审状态，无需重新生成；请审阅完整正文及档案后批准。':'稿件仍不完整、已变化或授权已更新，未恢复；请刷新审稿。',[back(i,'draft')]);
  }
  if(action==='create')return result(env,i,'创建');
@@ -287,8 +290,14 @@ async function renderPanel(env,i,action='home',arg='0'){
   const w=await readNovelWork(db,g,n);if(!w||w.chapter_no+1!==Number(arg))return base('章节已经变化，请重新确认。',[back(i,'editor')]);
   return result(env,i,'生成',{'预期章节':Number(arg)});
  }
- if(action==='approve'||action==='reject')return confirm(i,(action==='approve'?'确认已审阅当前稿件的全部正文、人物授权和剧情档案，批准写入正式存档？':'确认退回此任务？未确定的网络请求可能已计费。')+'\n任务：'+arg,action+'_yes',arg,'draft');
- if(action==='approve_yes'||action==='reject_yes')return result(env,i,action==='approve_yes'?'通过':'退回',{'任务':arg},'draft');
+ if(action==='approve'||action==='reject'){
+  const j=await resolveDraftRef(db,g,n,arg);if(!j)return base('稿件已经变化，请重新打开审稿。',[back(i,'draft')]);
+  return confirm(i,(action==='approve'?'确认已审阅当前稿件的全部正文、人物授权和剧情档案，批准写入正式存档？':'确认退回此任务？未确定的网络请求可能已计费。')+'\n任务：'+j.jobId,action+'_yes',await draftRef(j.jobId),'draft');
+ }
+ if(action==='approve_yes'||action==='reject_yes'){
+  const j=await resolveDraftRef(db,g,n,arg);if(!j)return base('稿件已经变化，请重新打开审稿。',[back(i,'draft')]);
+  return result(env,i,action==='approve_yes'?'通过':'退回',{'任务':j.jobId},'draft');
+ }
  if(action==='settle'){
   const w=await readNovelWork(db,g,n);if(!w)return base('请先初始化作品。',[back(i,'editor')]);
   return confirm(i,'确认关闭第 '+(w.chapter_no+1)+' 章全部提案并结算？群友将不能继续修改。','settle_yes',w.chapter_no+1);
@@ -398,25 +407,36 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
 export async function handleNovelPanelInteraction(env,i){
  return styleNovelSurface(await handlePanel(env,i),{action:parse(i)?.action});
 }
-// A fast direct Discord message update avoids relying solely on a delayed webhook PATCH.
-// A slow read immediately returns a real retryable message instead of leaving Discord's button spinning.
+// Use the same known-working private slash-message callback for review buttons.
+// Initial acknowledgement has no database dependency; send plain text and compact native controls.
+// If Discord rejects component validation, degrade to the manuscript text, never an endless spinner.
 function within(promise,ms){return new Promise(resolve=>{const t=setTimeout(()=>resolve(null),ms);promise.then(v=>{clearTimeout(t);resolve(v);},()=>{clearTimeout(t);resolve(null);});});}
-export async function respondNovelReviewClick(env,i,ctx,patch,{render=handleNovelPanelInteraction,fastMs=1000,slowMs=7500}={}){
- const parsed=parse(i);
- if(!parsed||parsed.action!=='draft'||!authorized(env,i,'draft'))return {type:4,data:styleNovelSurface(base('此面板不属于你，或功能未开放。'),{action:'draft'})};
- const page=validPage(Number(parsed.arg))?Number(parsed.arg):1;
- const fallback=(text)=>styleNovelSurface(base(text,[row(button(i,'重试读取','draft',page,1),button(i,'返回控制台','editor'))]),{action:'draft'});
- const update=Boolean(Number(i.message?.flags)&64);
- const toResponse=payload=>{const {flags,...data}=payload;return update?{type:7,data}:{type:4,data:{...data,flags:64}};};
- const task=Promise.resolve().then(()=>render(env,i)).catch(()=>fallback('审稿读取失败，已保留原稿，请稍后重试。'));
- const ready=await within(task,fastMs);
- if(ready)return toResponse(ready);
+async function beginNovelReview(env,i,page,ctx,patch,{render=(e,x,p)=>renderPanel(e,x,'draft',p),slowMs=7500,slash=false}={}){
+ if(!authorized(env,i,'draft'))return {type:4,data:base('此面板不属于你，或功能未开放。')};
+ if(!validPage(page))page=1;
+ const fallback=text=>base(text,[row(button(i,'重试读取','draft',page,1),button(i,'返回控制台','editor'))]);
+ const task=Promise.resolve().then(()=>render(env,i,page)).catch(()=>fallback('审稿读取失败，原稿未改动。请重试读取。'));
  ctx.waitUntil((async()=>{
-  const result=await within(task,slowMs)||fallback('审稿读取超时，原稿未改动。请重试读取。');
-  const {flags,...data}=result;
-  try{if(await patch(data)===false){const {flags:ignored,...retry}=fallback('审稿界面更新失败，原稿未改动。请重试读取。');await patch(retry);}}catch{console.warn('novel_review_patch_failed');}
+  const timely=await within(task,slowMs);if(!timely)console.warn('novel_review_read_timeout');
+  const payload=timely||fallback('审稿读取超时，原稿未改动。请重试读取。');
+  const {flags,...data}=payload;
+  try{
+   if(await patch(data)===false){
+    console.warn('novel_review_components_rejected');
+    const text=clip(data.content||data.embeds?.[0]?.description||'审稿加载失败。',1900);
+    await patch({content:text+'\n\n按钮暂不可用，可直接使用 /ai 小说 审稿。',embeds:[],components:[],allowed_mentions:{parse:[]}});
+   }
+  }catch{console.warn('novel_review_patch_failed');}
  })());
- return toResponse(fallback('正在读取原稿。若未能自动显示，可点「重试读取」，不会重新生成或改动稿件。'));
+ return slash?{type:5,data:{flags:64}}:{type:4,data:{content:'正在读取原稿。若未能自动显示，请使用 /ai 小说 审稿 重试；不会重新生成或改动稿件。',flags:64,allowed_mentions:{parse:[]}}};
+}
+export async function respondNovelReviewClick(env,i,ctx,patch,options={}){
+ const parsed=parse(i);
+ if(!parsed||parsed.action!=='draft')return {type:4,data:base('此面板不属于你，或功能未开放。')};
+ return beginNovelReview(env,i,Number(parsed.arg),ctx,patch,options);
+}
+export async function respondNovelReviewSlash(env,i,page,ctx,patch,options={}){
+ return beginNovelReview(env,i,Number(page)||1,ctx,patch,{...options,slash:true});
 }
 export async function handleNovelPublicInteraction(env,i){
  return styleNovelSurface(await handlePublic(env,i),{action:String(i.data?.custom_id||'').slice('novel-public:'.length)});

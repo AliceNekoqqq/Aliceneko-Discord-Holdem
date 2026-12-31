@@ -12,7 +12,7 @@ import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {writingSkill,SOYO_WRITING_SKILL,SOYO_AUDIENCE,SOYO_IDENTITY_FACT,SOYO_SELF_INTRO,SOYO_SELF_INTRO_ID} from './community-novel-writing-skill.mjs';
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
-import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction,isNovelReviewClick,respondNovelReviewClick} from './community-novel-panel.mjs';
+import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction,isNovelReviewClick,respondNovelReviewClick,respondNovelReviewSlash} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
 import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemReply} from './community-novel-system-chat.mjs';
 import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload as rawManagedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
@@ -1038,28 +1038,37 @@ test('omitting the one-off self-introduction keeps it available without forcing 
  assert.equal(b.optional_self_intro.quote,SOYO_SELF_INTRO);
 });
 
-test('review uses one joined read-only snapshot and direct Discord update for an existing draft',async()=>{
+test('review uses one joined read-only snapshot with immediate private acknowledgement and compact native buttons',async()=>{
  const {db,sqlite}=setup();await createNovel(db,G,'soyo');const {jobId}=await queueNovelChapter(db,G,'soyo');
- complete(sqlite,jobId,JSON.stringify({...JSON.parse(make()),body:'原稿正文'.repeat(3000)}));
+ const longId='novel-recovered-'+('a'.repeat(58));
+ sqlite.prepare('UPDATE ai_writing_jobs SET id=? WHERE id=?').run(longId,jobId);
+ sqlite.prepare('UPDATE community_novel_cast_jobs SET job_id=? WHERE job_id=?').run(longId,jobId);
+ sqlite.prepare('UPDATE community_novels SET pending_job=? WHERE pending_job=?').run(longId,jobId);
+ complete(sqlite,longId,JSON.stringify({...JSON.parse(make()),body:'原稿正文'.repeat(3000)}));
  let issued=0;const prepare=db.prepare;db.prepare=function(sql){issued++;assert.match(sql,/^SELECT /);return prepare(sql);};db.batch=()=>{throw Error('no schema writes expected')};
  const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G};
  const i={guild_id:G,member:{user:{id:M}},type:3,message:{flags:64},data:{custom_id:'novel-panel:'+M+':draft:1'}};
- assert.ok(isNovelReviewClick(i));const result=await respondNovelReviewClick(env,i,{waitUntil(){throw Error('fast path must not defer')}},async()=>{throw Error('fast path must not PATCH')});
- assert.equal(issued,1);assert.equal(result.type,7);assert.equal(result.data.flags,undefined);assert.match(result.data.embeds[0].description,/原稿正文/);
- assert.ok(result.data.components.flatMap(r=>r.components).some(c=>c.label==='批准当前稿件'&&!c.disabled));
+ let work,patched;assert.ok(isNovelReviewClick(i));
+ const result=await respondNovelReviewClick(env,i,{waitUntil(p){work=p;}},async data=>{patched=data;return true;});
+ assert.equal(result.type,4);assert.match(result.data.content,/正在读取原稿/);assert.equal(result.data.flags,64);
+ await work;assert.equal(issued,1);assert.match(patched.content,/原稿正文/);assert.match(patched.content,new RegExp(longId));assert.equal(patched.embeds.length,0);
+ const approve=patched.components.flatMap(r=>r.components).find(c=>c.label==='批准当前稿件');assert.ok(approve&&!approve.disabled);assert.ok(approve.custom_id.length<100);assert.doesNotMatch(approve.custom_id,new RegExp(longId));
 });
-test('slow review click immediately renders retryable UI and bounded timeout instead of an indefinite Discord spinner',async()=>{
+test('slow review click immediately acknowledges with plain text and bounded retry instead of a rejected callback or indefinite spinner',async()=>{
  const env={COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G},i={guild_id:G,member:{user:{id:M}},type:3,message:{flags:64},data:{custom_id:'novel-panel:'+M+':draft:2'}};
  let work,patched;const ctx={waitUntil(p){work=p;}};
- const resp=await respondNovelReviewClick(env,i,ctx,async data=>{patched=data;return true;},{render:()=>new Promise(()=>{}),fastMs:1,slowMs:5});
- assert.equal(resp.type,7);assert.match(resp.data.embeds[0].description,/正在读取原稿/);
- assert.ok(resp.data.components.flatMap(r=>r.components).some(b=>b.label==='重试读取'&&!b.disabled));
- await work;assert.match(patched.embeds[0].description,/读取超时/);assert.ok(patched.components.flatMap(r=>r.components).some(b=>b.label==='重试读取'));
+ const resp=await respondNovelReviewClick(env,i,ctx,async data=>{patched=data;return true;},{render:()=>new Promise(()=>{}),slowMs:5});
+ assert.equal(resp.type,4);assert.match(resp.data.content,/正在读取原稿/);
+ await work;assert.match(patched.content,/读取超时/);assert.ok(patched.components.flatMap(r=>r.components).some(b=>b.label==='重试读取'&&!b.disabled));
 });
-test('review on a public/non-ephemeral interaction opens private response and unauthorized actor cannot read',async()=>{
- const env={COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G},i={guild_id:G,member:{user:{id:M}},type:3,message:{flags:0},data:{custom_id:'novel-panel:'+M+':draft:1'}};
- const actual={content:'',embeds:[{description:'private draft'}],components:[],flags:64};
- const resp=await respondNovelReviewClick(env,i,{waitUntil(){}},async()=>true,{render:async()=>actual});assert.equal(resp.type,4);assert.equal(resp.data.flags,64);
- const denied=await respondNovelReviewClick(env,{...i,member:{user:{id:T}}},{waitUntil(){}},async()=>true,{render:async()=>{throw Error('not authorized')}});
+test('slash review uses private callback, retries without rejected components, and unauthorized actor cannot read',async()=>{
+ const env={COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G},i={guild_id:G,member:{user:{id:M}},type:2};
+ const actual={content:'private draft',components:[{type:1,components:[{type:2,style:1,label:'测试按钮',custom_id:'fixture'}]}],embeds:[],flags:64};
+ let work;const patched=[];const ctx={waitUntil(p){work=p;}};
+ const resp=await respondNovelReviewSlash(env,i,1,ctx,async data=>{patched.push(data);return patched.length!==1;},{render:async()=>actual});
+ assert.equal(resp.type,5);assert.equal(resp.data.flags,64);await work;
+ assert.equal(patched.length,2);assert.equal(patched[0].components.length,1);assert.equal(patched[1].components.length,0);assert.match(patched[1].content,/private draft/);
+ const denied=await respondNovelReviewSlash(env,{...i,member:{user:{id:T}}},1,{waitUntil(){throw Error('no unauthorized read')}},async()=>true,{render:async()=>{throw Error('not authorized')}});
  assert.equal(denied.type,4);assert.doesNotMatch(JSON.stringify(denied),/private draft/);
 });
+
