@@ -9,7 +9,7 @@ import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} fr
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
-import {writingSkill,SOYO_WRITING_SKILL,SOYO_AUDIENCE,SOYO_IDENTITY_FACT} from './community-novel-writing-skill.mjs';
+import {writingSkill,SOYO_WRITING_SKILL,SOYO_AUDIENCE,SOYO_IDENTITY_FACT,SOYO_SELF_INTRO,SOYO_SELF_INTRO_ID} from './community-novel-writing-skill.mjs';
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
 import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction} from './community-novel-panel.mjs';
@@ -1007,4 +1007,33 @@ test('existing SOYO bible gets confirmed server identity and audience in new wri
  assert.match(review.requirements,/首章是否自然让本服群友认出/);
  assert.equal((await readNovelDraft(db,G,'soyo')).raw,raw);
  assert.equal(sqlite.prepare('SELECT bible FROM community_novels WHERE guild_id=? AND id=?').get(G,'soyo').bible,JSON.stringify(legacy));
+});
+
+test('optional self-introduction is offered until one approved chapter uses it, then never offered again or archived twice',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');
+ const {jobId}=await queueNovelChapter(db,G,'soyo');
+ const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(jobId).brief);
+ assert.equal(brief.optional_self_intro.quote,SOYO_SELF_INTRO);assert.match(brief.optional_self_intro.instruction,/不要用它羞辱、霸凌/);
+ const candidate=JSON.parse(make());candidate.body+='\n'+SOYO_SELF_INTRO;
+ const duplicate=JSON.stringify({...candidate,body:candidate.body+'\n'+SOYO_SELF_INTRO});
+ complete(sqlite,jobId,duplicate);
+ await assert.rejects(approveNovelChapter(db,G,'soyo',jobId,duplicate),/novel_cameo_repeated/);
+ const metadata=JSON.stringify({...candidate,preview:'下章'+SOYO_SELF_INTRO});
+ complete(sqlite,jobId,metadata);
+ await assert.rejects(approveNovelChapter(db,G,'soyo',jobId,metadata),/novel_cameo_wrong_field/);
+ const intended=JSON.stringify(candidate);complete(sqlite,jobId,intended);
+ await approveNovelChapter(db,G,'soyo',jobId,intended);
+ const saved=sqlite.prepare('SELECT chapter_no FROM community_novel_cameos WHERE guild_id=? AND novel_id=? AND cameo_id=?').get(G,'soyo',SOYO_SELF_INTRO_ID);
+ assert.equal(saved.chapter_no,1);
+ const {jobId:next}=await queueNovelChapter(db,G,'soyo');
+ const b2=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(next).brief);
+ assert.equal(b2.optional_self_intro.quote,undefined);assert.match(b2.optional_self_intro.instruction,/已使用/);
+ const bad=JSON.stringify({...JSON.parse(make(2)),body:JSON.parse(make(2)).body+SOYO_SELF_INTRO});
+ complete(sqlite,next,bad);await assert.rejects(approveNovelChapter(db,G,'soyo',next,bad),/novel_cameo_already_used/);
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,1);
+});
+test('omitting the one-off self-introduction keeps it available without forcing it into chapter one',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');const {jobId}=await queueNovelChapter(db,G,'soyo');complete(sqlite,jobId,make());await approveNovelChapter(db,G,'soyo',jobId,make());
+ const {jobId:next}=await queueNovelChapter(db,G,'soyo');const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(next).brief);
+ assert.equal(b.optional_self_intro.quote,SOYO_SELF_INTRO);
 });
