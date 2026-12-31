@@ -847,7 +847,7 @@ test('signed Discord review callback promptly acknowledges slow D1 without expos
  sqlite.prepare("UPDATE ai_writing_jobs SET status='draft',draft=? WHERE id=?").run(raw,job.jobId);
  const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
  const env={CHAT_DB:db,DISCORD_APPLICATION_ID:APP,DISCORD_PUBLIC_KEY:Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('hex'),COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,DEVELOPER_DISCORD_USER_ID:U};
- const patched=[];t.mock.method(globalThis,'fetch',async(url,o)=>{assert.match(String(url),/^https:\/\/discord.com\/api\/v10\/webhooks\//);assert.equal(o.method,'PATCH');patched.push(JSON.parse(o.body));return Response.json({});});
+ const patched=[];t.mock.method(globalThis,'fetch',async(url,o)=>{assert.match(String(url),/^https:\/\/discord.com\/api\/v10\/webhooks\//);assert.equal(o.method,'PATCH');const payload=JSON.parse(o.body);patched.push(payload);const ids=(payload.components||[]).flatMap(r=>r.components.map(c=>c.custom_id).filter(Boolean));return new Set(ids).size===ids.length?Response.json({}):Response.json({code:50035,message:'Invalid Form Body: duplicate custom_id'},{status:400});});
  const pending=[];
  async function click(user=U,flags=64,slash=false){
   const i={id:'1',application_id:APP,channel_id:C,guild_id:G,token:'fixture-only',member:{user:{id:user}},type:slash?2:3,...(slash?{data:{name:'ai',options:[{name:'小说',options:[{name:'审稿'}]}]}}:{data:{custom_id:'novel-panel:'+U+':draft:1'},message:{flags}})};
@@ -855,7 +855,7 @@ test('signed Discord review callback promptly acknowledges slow D1 without expos
   const res=await worker.fetch(new Request('https://fixture.test/interactions',{method:'POST',body,headers:{'X-Signature-Ed25519':sig,'X-Signature-Timestamp':ts}}),env,{waitUntil(p){pending.push(p)}});
   assert.equal(res.status,200);return res.json();
  }
- queries=0;const fast=await click();assert.equal(fast.type,4);assert.match(fast.data.content,/正在读取原稿/);await Promise.all(pending);assert.equal(queries,1);assert.match(patched[0].content,/原稿测试/);assert.ok(patched[0].components.length);pending.length=0;patched.length=0;
+ queries=0;const fast=await click();assert.equal(fast.type,4);assert.match(fast.data.content,/正在读取原稿/);await Promise.all(pending);assert.equal(queries,1);assert.equal(patched.length,1,'Discord must accept controls without fallback');assert.match(patched[0].content,/原稿测试/);assert.ok(patched[0].components.length);pending.length=0;patched.length=0;
  let release;gate=new Promise(r=>{release=r});queries=0;let timer;
  try{
   const fallback=await Promise.race([click(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('review acknowledgement exceeded deadline reserve')),600);})]);
@@ -863,7 +863,7 @@ test('signed Discord review callback promptly acknowledges slow D1 without expos
   assert.equal(queries,1);assert.equal(patched.length,0);
  }finally{clearTimeout(timer);release();gate=null;}
  await Promise.all(pending);assert.equal(patched.length,1);assert.match(patched[0].content,/原稿测试/);assert.ok(patched[0].components.length);pending.length=0;patched.length=0;
- const slash=await click(U,0,true);assert.equal(slash.type,5);await Promise.all(pending);assert.match(patched[0].content,/原稿测试/);assert.ok(patched[0].components.length);pending.length=0;patched.length=0;
+ const slash=await click(U,0,true);assert.equal(slash.type,5);await Promise.all(pending);assert.equal(patched.length,1,'slash controls must not be rejected by Discord');assert.match(patched[0].content,/原稿测试/);assert.ok(patched[0].components.length);pending.length=0;patched.length=0;
  queries=0;const denied=await click(C,0);assert.equal(denied.type===4||denied.type===5,true);await Promise.all(pending);assert.equal(queries,0);
  assert.doesNotMatch(JSON.stringify(denied),/原稿测试/);
  sqlite.close();

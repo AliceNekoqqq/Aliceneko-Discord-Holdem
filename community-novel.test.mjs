@@ -30,6 +30,7 @@ function visiblePanel(p){
  const fields=e.fields||[];
  assert.ok(fields.length<=25&&fields.every(f=>f.name.length<=256&&f.value.length<=1024));
  assert.ok(p.components.length<=5);
+ const ids=p.components.flatMap(r=>r.components.map(c=>c.custom_id).filter(Boolean));assert.equal(new Set(ids).size,ids.length,'duplicate Discord custom_id: '+JSON.stringify(ids));
  for(const r of p.components){
   assert.ok(r.components.length>=1&&r.components.length<=5);
   for(const c of r.components){
@@ -1072,3 +1073,15 @@ test('slash review uses private callback, retries without rejected components, a
  assert.equal(denied.type,4);assert.doesNotMatch(JSON.stringify(denied),/private draft/);
 });
 
+
+test('all review pagination controls including disabled indicators use distinct Discord custom_ids',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');const j=await queueNovelChapter(db,G,'soyo');const raw=JSON.stringify({...JSON.parse(make()),body:'完整原稿'.repeat(2200)});
+ complete(sqlite,j.jobId,raw);const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G};
+ const i={guild_id:G,member:{user:{id:M}},type:3};
+ for(const page of [1,2,5]){
+  const panel=await rawRenderNovelPanel(env,i,'draft',page),buttons=panel.components.flatMap(r=>r.components),ids=buttons.map(c=>c.custom_id).filter(Boolean);
+  assert.equal(new Set(ids).size,ids.length);assert.ok(buttons.some(b=>b.custom_id.includes(':page_indicator:')&&b.disabled));
+  assert.ok(buttons.some(b=>b.label==='刷新'&&b.custom_id.endsWith(':draft:'+page)));
+  assert.ok(buttons.some(b=>b.label==='批准当前稿件'&&!b.disabled));
+ }
+});
