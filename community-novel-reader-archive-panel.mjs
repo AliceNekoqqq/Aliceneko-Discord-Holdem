@@ -109,6 +109,7 @@ const unavailable=(i,editor=false)=>feedback(i,'这条档案已失效、已隐�
 const safeError=(i,e,editor)=>feedback(i,({
  archive_sources_not_public:'未能验证选摘原文。请检查每个章号是否已公开，并从原正文逐字复制。',
  archive_source_invalid:'章节或原帖资料无效，暂不可精选。',
+ archive_proof_budget:'本次回顾所选章节的证据体积过大，请拆成较短的连续章段后重试。没有保存预览。',
  archive_range_not_contiguous:'卷末回顾须使用连续章号，每章一条原句。',
  invalid_archive_quote:'每条原句必须为 8–320 字，且不含无效控制字符。',
  invalid_archive_selection:'请选择 1–30 个连续章节；名场面只能选一个章节。',
@@ -166,7 +167,7 @@ async function confirmApprove(env,i,id){
  const p=await readReaderArchivePreview(env,i,id,{limit:1});if(!p)return unavailable(i,true);
  if(p.state==='approved')return feedback(i,'该档案已经批准，不会重复创建。',true);
  return base('## 确认批准精选\n'+label(p)+' · 共 '+p.total+' 条原文摘录。\n\n确认已逐页审阅全部原文，并允许它出现在故事回顾的公开目录。不会生成新小说、摘要或发送论坛帖子。',[
-  row(button(i,'确认批准','arc_approve_yes',id,3),button(i,'取消','arc_preview',pageArg(id,1)))
+  row(button(i,'确认批准','arc_approve_yes',id,3),button(i,'暂不批准','arc_preview',pageArg(id,1)))
  ]);
 }
 function confirmHide(i,id){
