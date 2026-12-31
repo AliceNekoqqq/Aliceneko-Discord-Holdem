@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards} from './community-novel.mjs';
+import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards,promptNovelBible} from './community-novel.mjs';
 import {canUseNovel,canParticipateNovel,handleNovelCommand,handleNovelBranchButton} from './community-novel-ui.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
 import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema} from './community-novel-forum.mjs';
@@ -9,7 +9,7 @@ import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} fr
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
-import {writingSkill,SOYO_WRITING_SKILL} from './community-novel-writing-skill.mjs';
+import {writingSkill,SOYO_WRITING_SKILL,SOYO_AUDIENCE,SOYO_IDENTITY_FACT} from './community-novel-writing-skill.mjs';
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
 import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction} from './community-novel-panel.mjs';
@@ -18,7 +18,7 @@ import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemRe
 import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload as rawManagedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
 import {parseDailyPlan,readDailyPlan,PLAN_PURPOSE} from './community-novel-planning.mjs';
-import {runEditorialTick,parseEditorialReview,readEditorialStatus,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
+import {runEditorialTick,parseEditorialReview,readEditorialStatus,buildEditorialBrief,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
 // Walkthrough assertions should read what Discord displays, not just the legacy content field.
 function visiblePanel(p){
  assert.equal(p.content,'');
@@ -71,7 +71,7 @@ test('approved canon and previous prose are carried into the next Gemini request
  assert.equal((await readNovelChapter(db,'guild-a','soyo',1)).preview,JSON.parse(raw).preview);
  const second=await queueNovelChapter(db,'guild-a','soyo','继续第一个任务');
  const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(second.jobId).brief);
- assert.equal(brief.target,2);assert.match(brief.canon.summary,/获得系统/);assert.match(brief.previous.tail,/SOYO/);assert.equal(brief.editor_directive,'继续第一个任务');assert.equal(brief.locked_facts.includes('主角：SOYO'),true);
+ assert.equal(brief.target,2);assert.match(brief.canon.summary,/获得系统/);assert.match(brief.previous.tail,/SOYO/);assert.equal(brief.editor_directive,'继续第一个任务');assert.equal(brief.locked_facts.includes('主角：苏幽璃（SOYO）'),true);
 });
 test('guild isolation and approval cannot use another guild job or stale review',async()=>{
  const {db,sqlite}=setup();await createNovel(db,'guild-a','soyo');await createNovel(db,'guild-b','soyo');
@@ -177,7 +177,7 @@ test('community commands require separate enablement and a forum or its thread',
 const npc={alias:'小鱼',personality:'冷静、嘴硬、重视队友',voice:'短句，不讲大道理',role:'虚构的后勤分析员',comedy:true};
 test('NPC profile requires the owner to confirm an exact revision and defaults to conservative boundaries',async()=>{
  const {db,sqlite}=setup();await createNovel(db,'g','s');await createNovel(db,'other','s');
- assert.throws(()=>normalizeNpc({...npc,alias:'ＳＯＹＯ'}),/invalid_npc_alias/);
+ assert.throws(()=>normalizeNpc({...npc,alias:'ＳＯＹＯ'}),/invalid_npc_alias/);assert.throws(()=>normalizeNpc({...npc,alias:'苏幽璃'}),/invalid_npc_alias/);
  const p=await applyNpc(db,'g','s','u',npc);assert.equal(p.status,'pending');
  assert.equal(await confirmNpc(db,'g','s','other',p.revision),false);
  assert.equal(await confirmNpc(db,'other','s','u',p.revision),false);
@@ -368,7 +368,7 @@ test('daily planner creates one independent job, then injects the matching chapt
  assert.equal((await tick()).status,'plan_pending');assert.equal(await readNovelDraft(db,G,'soyo'),null);
  let request;await runWritingJob(env,async(url,o)=>{request=JSON.parse(o.body);return Response.json({choices:[{message:{content:plannedRaw()},finish_reason:'stop'}]});});
  assert.equal(request.model,'plan-model');assert.equal(JSON.parse(request.messages[1].content).purpose,PLAN_PURPOSE);assert.equal(JSON.parse(request.messages[1].content).game_reference.version,DELTA_FORCE_KB_VERSION);
- assert.equal(JSON.parse(request.messages[1].content).writing_skill.version,SOYO_WRITING_SKILL.version);
+ assert.equal(JSON.parse(request.messages[1].content).writing_skill.version,SOYO_WRITING_SKILL.version);assert.equal(JSON.parse(request.messages[1].content).audience_context.identity,SOYO_IDENTITY_FACT);assert.match(request.messages[0].content,/苏幽璃/);
  assert(JSON.parse(request.messages[1].content).game_reference.facts.length>=2);
  assert.equal((await readDailyPlan(db,G,'soyo','2027-01-01')).plan.chapters.length,2);
  assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);
@@ -985,4 +985,26 @@ test('review buttons and original draft preview stay within Worker free-plan sub
  assert.ok(buttons.some(c=>c.label==='恢复完整稿'&&c.disabled));assert.match(panel.embeds[0].description,/保留原文/);assert.equal((await readNovelDraft(db,G,'soyo')).status,'needs_revision');
  complete(sqlite,jobId,raw,'draft');panel=await click(id);buttons=panel.components.flatMap(r=>r.components);
  assert.ok(buttons.some(c=>c.label==='批准当前稿件'&&!c.disabled));assert.ok(buttons.some(c=>c.label==='下一页'&&!c.disabled));
+});
+
+test('existing SOYO bible gets confirmed server identity and audience in new writer and reviewer prompts without mutating drafts or stored canon',async()=>{
+ const {db,sqlite,env}=await editorialSetup();
+ const legacy={...SOYO_STARTER,protagonist:'SOYO',premise:'以群友提供的现实趣事为灵感：服主 SOYO 自从开始玩三角洲后消失。虚构 SOYO 觉醒。',rules:['主角固定为SOYO','保持其他已确认设定']};
+ sqlite.prepare('UPDATE community_novels SET bible=? WHERE guild_id=? AND id=?').run(JSON.stringify(legacy),G,'soyo');
+ const work=sqlite.prepare('SELECT * FROM community_novels WHERE guild_id=? AND id=?').get(G,'soyo');
+ assert.equal(promptNovelBible(work).protagonist,'苏幽璃（SOYO）');
+ const {jobId}=await queueNovelChapter(db,G,'soyo');
+ const stored=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(jobId).brief);
+ assert.equal(stored.audience_context.identity,SOYO_IDENTITY_FACT);
+ assert.ok(stored.locked_facts.includes('保持其他已确认设定'));
+ assert.ok(stored.locked_facts.includes('主角：苏幽璃（SOYO）'));
+ assert.match(stored.audience_context.known_community_anchor,/我们永远不知道soyo的系统奖励有多丰厚/);
+ assert.match(stored.audience_context.boundaries,/未授权账号/);
+ let prompt;const raw=make();await runWritingJob(env,async(url,o)=>{prompt=JSON.parse(o.body);return Response.json({choices:[{message:{content:raw},finish_reason:'stop'}]});});
+ assert.match(prompt.messages[0].content,/苏幽璃/);assert.match(prompt.messages[0].content,/群友/);
+ const review=JSON.parse(buildEditorialBrief({...stored,audience_context:undefined,locked_facts:['主角：SOYO']},raw));
+ assert.equal(review.audience_context.identity,SOYO_IDENTITY_FACT);
+ assert.match(review.requirements,/首章是否自然让本服群友认出/);
+ assert.equal((await readNovelDraft(db,G,'soyo')).raw,raw);
+ assert.equal(sqlite.prepare('SELECT bible FROM community_novels WHERE guild_id=? AND id=?').get(G,'soyo').bible,JSON.stringify(legacy));
 });
