@@ -11,7 +11,7 @@ import {duelCommand,devilCommand} from './duel-roulette-ui.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {runNovelDailyTick} from './community-novel-daily.mjs';
 import {handleNovelBranchButton} from './community-novel-ui.mjs';
-import {isNovelPanelInteraction,novelPanelModalResponse,handleNovelPanelInteraction,handleNovelPublicInteraction} from './community-novel-panel.mjs';
+import {isNovelPanelInteraction,novelPanelModalResponse,handleNovelPanelInteraction,handleNovelPublicInteraction,isNovelReviewClick,respondNovelReviewClick} from './community-novel-panel.mjs';
 import {runManagedForumTick} from './community-novel-managed-forum.mjs';
 import {NOVEL_MONITOR_PATH,handleNovelMonitor} from './community-novel-monitor.mjs';
 import {flowerInteraction,finishFlower} from './flower-ui.mjs';
@@ -464,6 +464,7 @@ function rogueDeferredReply(i){
 async function patchImageCommand(env,i,data){
   const response=await fetch(`https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${encodeURIComponent(i.token)}/messages/@original`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(10000)});
   if(!response.ok)console.warn('image_command_notice_failed',{status:response.status});
+  return response.ok;
 }
 async function finishImageCommand(env,i){
   let reply;
@@ -558,6 +559,7 @@ async function handle(request,env,ctx){
   if(isNovelPanelInteraction(i)){
     if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
     const modal=novelPanelModalResponse(env,i);if(modal)return json(modal);
+    if(isNovelReviewClick(i))return json(await respondNovelReviewClick(env,i,ctx,data=>patchImageCommand(env,i,data)));
     const update=!!(Number(i.message?.flags)&64)&&[3,5].includes(i.type);
     ctx.waitUntil(handleNovelPanelInteraction(env,i).then(({flags,...data})=>patchImageCommand(env,i,data)).catch(()=>console.warn('novel_panel_failed')));
     return json(update?{type:6}:{type:5,data:{flags:64}});
