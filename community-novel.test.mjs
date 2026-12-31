@@ -969,3 +969,20 @@ test('length-marked complete JSON has a manual recovery path, but partial or sta
  assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
  await approveNovelChapter(db,G,'soyo',jobId,raw);assert.equal((await readNovelChapter(db,G,'soyo',1)).body.length,9500);
 });
+
+test('review buttons and original draft preview stay within Worker free-plan subrequest limit',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');const {jobId}=await queueNovelChapter(db,G,'soyo');
+ let count=0,inBatch=false;const prepare=db.prepare,batch=db.batch;const charge=()=>{if(++count>50)throw Error('D1_ERROR: Too many API requests by single worker invocation');};
+ db.prepare=function(sql){const s=prepare(sql);for(const k of ['first','all','run']){const f=s[k];s[k]=function(...args){if(!inBatch)charge();return f.apply(this,args);};}return s;};
+ db.batch=async function(stmts){charge();inBatch=true;try{return await batch.call(this,stmts);}finally{inBatch=false;}};
+ const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G};
+ const click=async(custom_id)=>{count=0;const r=await rawHandleNovelPanelInteraction(env,{guild_id:G,member:{user:{id:M}},type:3,data:{custom_id}});assert.ok(count<=20,'expected at most 20 subrequests, got '+count);return r;};
+ const id='novel-panel:'+M+':draft:1',raw=JSON.stringify({...JSON.parse(make()),body:'保留原文'.repeat(2000)});
+ complete(sqlite,jobId,raw,'needs_revision');
+ let panel=await click(id);let buttons=panel.components.flatMap(r=>r.components);
+ assert.ok(buttons.some(c=>c.label==='恢复完整稿'&&!c.disabled));assert.ok(buttons.some(c=>c.label==='下一页'&&!c.disabled));assert.match(panel.embeds[0].description,/保留原文/);
+ complete(sqlite,jobId,raw.slice(0,-1),'needs_revision');panel=await click(id);buttons=panel.components.flatMap(r=>r.components);
+ assert.ok(buttons.some(c=>c.label==='恢复完整稿'&&c.disabled));assert.match(panel.embeds[0].description,/保留原文/);assert.equal((await readNovelDraft(db,G,'soyo')).status,'needs_revision');
+ complete(sqlite,jobId,raw,'draft');panel=await click(id);buttons=panel.components.flatMap(r=>r.components);
+ assert.ok(buttons.some(c=>c.label==='批准当前稿件'&&!c.disabled));assert.ok(buttons.some(c=>c.label==='下一页'&&!c.disabled));
+});
