@@ -12,6 +12,7 @@ import {styleNovelSurface} from './community-novel-appearance.mjs';
 import {readManualRun} from './community-novel-manual-state.mjs';
 import {manualStartSnapshot,startManualEditor,readManualEditorStatus,formatManualEditorStatus} from './community-novel-manual-editor.mjs';
 import {writerDiagnosticConfig,runWriterDiagnostic,formatWriterDiagnostic} from './community-novel-writer-diagnostics.mjs';
+import {continuityActions,continuityModal,renderContinuityPanel,submitContinuityForm} from './community-novel-continuity-panel.mjs';
 const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
 const P='novel-panel:',uid=i=>i.member?.user?.id;
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
@@ -39,7 +40,7 @@ function parse(i){
 }
 export function isNovelReviewClick(i){return i.type===3&&parse(i)?.action==='draft';}
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set(['manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
+const editorActions=new Set([...continuityActions,'manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(editorActions.has(action))return canUseNovel(env,i);
@@ -56,13 +57,13 @@ function confirm(i,text,action,arg,destination='editor'){
  return base(text,[row(button(i,'确认',action,arg,4),button(i,'取消',destination))]);
 }
 function modal(i,action,title,fields,arg='0'){
- return {type:9,data:{custom_id:cid(i,action,arg),title,components:fields.map(f=>row({type:4,custom_id:f.id,label:f.label,style:f.style||1,required:f.required!==false,max_length:f.max,...(f.value!==undefined?{value:clip(f.value,f.max)}:{})}))}};
+ return {type:9,data:{custom_id:cid(i,action,arg),title,components:fields.map(f=>row({type:4,custom_id:f.id,label:f.label,style:f.style||1,required:f.required!==false,max_length:f.max,...(f.placeholder?{placeholder:clip(f.placeholder,100)}:{}),...(f.value!==undefined?{value:clip(f.value,f.max)}:{})}))}};
 }
 const fields=i=>Object.fromEntries((i.data?.components||[]).flatMap(r=>r.components||[]).filter(c=>c.type===4&&typeof c.value==='string').map(c=>[c.custom_id,c.value]));
 function modalFor(i,action,arg){
  if(action==='proposal_form')return validPage(Number(arg))?modal(i,'proposal_submit','第 '+Number(arg)+' 章 · 剧情提案',[{id:'idea',label:'公开剧情提案（勿填写现实隐私）',style:2,max:240}],arg):null;
  if(action==='npc_form')return /^[a-zA-Z0-9_-]{1,48}$/.test(arg)?modal(i,'npc_submit','申请或修订小说人物卡',[{id:'alias',label:'角色名（首次确认后保持一致）',max:30},{id:'personality',label:'性格与行为倾向',style:2,max:120},{id:'voice',label:'语言风格与口头禅',style:2,max:100},{id:'role',label:'虚构身份及与主角关系',style:2,max:100},{id:'permissions',label:'允许项：搞笑 战败 反派 退场（空=否）',max:40,required:false}],arg==='0'?'new':arg):null;
- return null;
+ return continuityModal(i,action,arg,modal);
 }
 export function novelPanelModalResponse(env,i){
  const p=parse(i);if(i.type!==3||!p||!authorized(env,i,p.action))return null;
@@ -156,6 +157,7 @@ async function renderPanel(env,i,action='home',arg='0'){
  const editor=canUseNovel(env,i),db=env.CHAT_DB,g=i.guild_id,n='soyo';
  if(!authorized(env,i,action))return base('此页面未开放，或你没有相应权限。');
  if(!db)return base('小说数据库尚未配置。');
+ if(continuityActions.includes(action))return renderContinuityPanel(env,i,action,arg,{base,row,button,back,confirm});
  const page=Number(arg)||1;
  if(action==='home'){
   let latest=null;try{latest=await readerChapters(env,g,{limit:1});}catch(e){if(!editor)throw e;}
@@ -234,11 +236,11 @@ async function renderPanel(env,i,action='home',arg='0'){
  }
  if(action==='editor'){
   const w=await readNovelWork(db,g,n),run=await readDailyStatus(db,g,n);
-  return base('## 编辑控制台\n'+(w?'累计审核 '+w.chapter_no+' 章 · '+(w.pending_job?'有待处理稿件':'暂无待处理稿件'):'作品尚未初始化。')+(run?'\n每日批次：'+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章':'\n当前无每日批次。')+'\n\n**连载流程**　快速生成／完整写稿 → 审稿 → 发布\n**群友共创**　提案结算 / 主线投票\n**论坛维护**　查看公开终端同步进度',[
+  return base('## 编辑控制台\n'+(w?'累计审核 '+w.chapter_no+' 章 · '+(w.pending_job?'有待处理稿件':'暂无待处理稿件'):'作品尚未初始化。')+(run?'\n每日批次：'+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章':'\n当前无每日批次。')+'\n\n**连载流程**　快速生成／完整写稿 → 审稿 → 发布\n**群友共创**　提案结算 / 主线投票\n**论坛维护**　查看公开终端同步进度\n**长篇档案**　私密大纲与伏笔',[
    row(button(i,'连载状态','status'),button(i,'今日大纲','outline',1),button(i,'初始化','create')),
    row(button(i,'生成下一章','generate',0,w&&!w.pending_job?1:2),button(i,'审稿','draft',1,w?.pending_job?1:2),button(i,'发布管理','publish_list',1)),
    row(button(i,'结算提案','settle'),button(i,'开启主线','branch_open'),button(i,'结算主线','branch_close')),
-   row(button(i,'完整写稿','manual_editor',0,1),button(i,'论坛初始化与维护','forum_admin'),button(i,'写作 API 诊断','writer_diag')),nav(i,true)]);
+   row(button(i,'完整写稿','manual_editor',0,1),button(i,'论坛初始化与维护','forum_admin'),button(i,'写作 API 诊断','writer_diag')),row(button(i,'小说大厅','home'),button(i,'共创中心','community'),button(i,'长篇档案','long_arc',0,1))]);
  }
  if(action==='manual_editor'||action==='manual_status'||action==='manual_editor_yes'){
   let status=await readManualEditorStatus(env,g);
@@ -323,7 +325,7 @@ async function renderPanel(env,i,action='home',arg='0'){
   const j=await readNovelDraft(db,g,n),manual=j?await readManualRun(db,g,n,j.jobId):null;
   if(!j||manual?.phase!=='human'||manual.reason==='manual_review_pass'||arg!==await draftRef(j.jobId+'\0'+manual.reason))return base('稿件或风险提示已变化；请重新打开审稿并确认。',[back(i,'draft')]);
   try{const p=await approveNovelChapter(db,g,n,j.jobId,j.raw,{manualOverrideReason:manual.reason});return base('第 '+p.chapter+' 章已人工批准并写入正式小说档案，未向群友发布。',[back(i,'draft')]);}
-  catch{return base('稿件或授权已变化，不能批准；请重新审稿。',[back(i,'draft')]);}
+  catch(e){return base(/^(clue_|duplicate_clue_|invalid_clue_|invalid_foreshadowing_|invalid_continuity_|outline_revision_changed|continuity_setting_changed)/.test(e?.message)?'本章伏笔或大纲核验未通过；现有稿件及旧档案保留，请退回重写。':'稿件或授权已变化，不能批准；请重新审稿。',[back(i,'draft')]);}
  }
  if(action==='approve_yes'||action==='reject_yes'){
   const j=await resolveDraftRef(db,g,n,arg);if(!j)return base('稿件已经变化，请重新打开审稿。',[back(i,'draft')]);
@@ -392,6 +394,7 @@ async function handlePanel(env,i){
  try{
   if(i.type===5){
    const v=fields(i);
+   if(['long_new_submit','long_book_submit','long_edit_submit','long_append_submit'].includes(p.action))return submitContinuityForm(env,i,p.action,p.arg,v,{base,row,button,back,confirm});
    if(p.action==='proposal_submit'){
     const chapter=Number(p.arg),w=await readNovelWork(env.CHAT_DB,i.guild_id,'soyo');
     if(!validPage(chapter)||!w||w.chapter_no+1!==chapter)return base('提案轮次已变化，请重新打开表单。',[back(i,'proposals')]);
@@ -407,7 +410,7 @@ async function handlePanel(env,i){
    }
    return base('无效表单。',[back(i)]);
   }
-  if(i.type!==3||['proposal_submit','npc_submit'].includes(p.action))return base('无效操作。',[back(i)]);
+  if(i.type!==3||['proposal_submit','npc_submit','long_new_submit','long_book_submit','long_edit_submit','long_append_submit'].includes(p.action))return base('无效操作。',[back(i)]);
   return await renderPanel(env,i,p.action,p.arg);
  }catch(e){return base('操作未完成，请返回后重试。错误：'+(/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e?.message)?e.message:'novel_panel_failed'),[back(i)]);}
 }
