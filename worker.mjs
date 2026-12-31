@@ -13,6 +13,7 @@ import {runNovelDailyTick} from './community-novel-daily.mjs';
 import {handleNovelBranchButton} from './community-novel-ui.mjs';
 import {isNovelPanelInteraction,novelPanelModalResponse,handleNovelPanelInteraction,handleNovelPublicInteraction} from './community-novel-panel.mjs';
 import {runManagedForumTick} from './community-novel-managed-forum.mjs';
+import {NOVEL_MONITOR_PATH,handleNovelMonitor} from './community-novel-monitor.mjs';
 import {flowerInteraction,finishFlower} from './flower-ui.mjs';
 import {registerCommands,commandInventory,sameCommand} from './command-registration.mjs';
 import {CityPanel} from './city-panel.mjs';
@@ -493,6 +494,7 @@ async function finishRogue(env,i){
 }
 async function handle(request,env,ctx){
   const path=new URL(request.url).pathname;
+  if(path===NOVEL_MONITOR_PATH){try{return await handleNovelMonitor(request,env);}catch{return Response.json({error:'monitor_unavailable'},{status:503,headers:{'Cache-Control':'no-store'}});}}
   const website=await handleAuctionWebsite(request,env,ctx);if(website)return website;
   if(/^\/art\/ugc\/[A-Za-z0-9_/-]+\.(?:png|jpg|webp)$/.test(path)&&!path.includes('..'))return env.ASSETS?env.ASSETS.fetch(request):new Response('Not found',{status:404});
   if(/^\/art\/flowers\/(rose|sunflower|gypsophila|mixed|shop-background)\.jpg$/.test(path))return env.ASSETS?env.ASSETS.fetch(request):new Response('Not found',{status:404});

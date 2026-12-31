@@ -824,3 +824,15 @@ test('signed chat retries acknowledge privately and only forward the original au
  assert.match(await send('1'),/已提交/);assert.equal(rpc.length,1);
  assert.equal(rpc[0][0],'system-discord-gateway');assert.equal(rpc[0][1].op,'chatRetry');assert.equal(rpc[0][1].request.source,'455');
 });
+
+test('novel Dot monitor route is disabled by default and authenticates before any other routes',async()=>{
+ const url='https://test/internal/novel-monitor/v1';
+ const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+ const publicKey=Buffer.from(await crypto.subtle.exportKey('spki',keys.publicKey)).toString('base64url');
+ const env={COMMUNITY_NOVEL_MONITOR_ENABLED:'1',COMMUNITY_NOVEL_MONITOR_PUBLIC_KEY:publicKey};
+ const time=String(Date.now()),signature=Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,new TextEncoder().encode('novel-monitor-v1\nGET\n'+url+'\n'+time))).toString('base64url');
+ const req=()=>new Request(url,{headers:{'X-Novel-Monitor-Time':time,'X-Novel-Monitor-Signature':signature}});
+ const disabled=await worker.fetch(req(),{},context());assert.equal(disabled.status,404);
+ const rejected=await worker.fetch(new Request(url),env,context());assert.equal(rejected.status,401);assert.equal(rejected.headers.get('Cache-Control'),'no-store');
+ const authenticated=await worker.fetch(req(),env,context());assert.equal(authenticated.status,503);assert.deepEqual(await authenticated.json(),{error:'scope_unconfigured'});
+});
