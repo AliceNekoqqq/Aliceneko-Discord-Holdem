@@ -3,6 +3,7 @@
 import {canUseNovel,canParticipateNovel} from './community-novel-ui.mjs';
 
 const NOVEL='soyo', MAX_RECAP_CHAPTERS=30, MAX_QUOTE=320;
+const MAX_PROOF_PARAMETER_BYTES=1000000,MAX_PROOF_BATCH_ESTIMATE_BYTES=2000000;
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
 const entryId=v=>typeof v==='string'&&/^a-[a-f0-9]{32}$/.test(v);
 const chapter=v=>Number.isSafeInteger(v)&&v>=1&&v<=100000;
@@ -75,20 +76,43 @@ export async function previewReaderArchive(env,i,input){
     quote:s.quote,threadId:r.thread_id,messageId:r.message_id,publicationVersion:r.updated_at};
  }));
  const refsJson=JSON.stringify(refs),id=await digest(JSON.stringify([args,owner,kind,refs]));
+ const chunks=Array.from({length:5},(_,k)=>JSON.stringify(refs.slice(k*6,(k+1)*6).map((ref,j)=>({...ref,body:rows[k*6+j].body}))));
+ const encoder=new TextEncoder();
+ // Conservative JSON-binding estimate including the two refs_json values and fixed SQL overhead.
+ // D1 documents per-value limits, not a separate aggregate batch payload cap. Oversized selections
+ // fail before schema/proof writes and can be split into shorter consecutive recaps.
+ if(chunks.some(v=>encoder.encode(v).byteLength>MAX_PROOF_PARAMETER_BYTES)||
+    encoder.encode(JSON.stringify([...chunks,refsJson,refsJson])).byteLength+10000>MAX_PROOF_BATCH_ESTIMATE_BYTES)throw Error('archive_proof_budget');
  await init(db);
  // Stage exact sources and a private preview atomically. Store each already-public body
  // only once per source fingerprint; never send it to the UI or a model. SQL compares
  // the full proof on every approval/read, catching same-length edits outside the quote.
- const saveProof=refs.map((ref,j)=>db.prepare("INSERT INTO "+proofs+"(guild_id,novel_id,forum_id,proof_id,body_snapshot)"+
-  " SELECT ?,?,?,?,c.body FROM community_novel_chapters c JOIN community_novel_publications p ON p.guild_id=c.guild_id AND p.novel_id=c.novel_id AND p.chapter_no=c.chapter_no"+
-  " WHERE c.guild_id=? AND c.novel_id=? AND p.forum_id=? AND c.chapter_no=? AND c.job_id=? AND c.title=? AND c.body=? COLLATE BINARY"+
-  " AND p.status='published' AND p.thread_id=? AND p.message_id=? AND p.updated_at=? ON CONFLICT(guild_id,novel_id,forum_id,proof_id) DO NOTHING")
-  .bind(...args,ref.proofId,...args,ref.chapterNo,ref.jobId,ref.title,rows[j].body,ref.threadId,ref.messageId,ref.publicationVersion));
+ // Five bounded JSON parameters, at most six 20k-character bodies each, keep any
+ // individual D1 binding below its 2MB limit (even escaped control characters).
+ // The count gate must match *every* selection before inserting any proof. A stale
+ // second chapter cannot commit a first-chapter orphan, and shared proofs are never deleted.
+ const saveProof=db.prepare("WITH parts(data) AS (VALUES (?),(?),(?),(?),(?)),"+
+  " wanted(value) AS (SELECT j.value FROM parts u JOIN json_each(u.data) j),"+
+  " matched(proof_id,chapter_no) AS (SELECT json_extract(w.value,'$.proofId'),c.chapter_no FROM wanted w"+
+  " JOIN community_novel_chapters c ON c.chapter_no=json_extract(w.value,'$.chapterNo')"+
+  " JOIN community_novel_publications p ON p.guild_id=c.guild_id AND p.novel_id=c.novel_id AND p.chapter_no=c.chapter_no"+
+  " WHERE c.guild_id=? AND c.novel_id=? AND p.forum_id=? AND p.status='published'"+
+  " AND c.job_id=json_extract(w.value,'$.jobId') AND c.title=json_extract(w.value,'$.title')"+
+  " AND length(c.body)=json_extract(w.value,'$.bodyLength') AND instr(c.body,json_extract(w.value,'$.quote'))>0"+
+  " AND c.body=json_extract(w.value,'$.body') COLLATE BINARY"+
+  " AND p.thread_id=json_extract(w.value,'$.threadId') AND p.message_id=json_extract(w.value,'$.messageId') AND p.updated_at=json_extract(w.value,'$.publicationVersion')"+
+  " AND NOT EXISTS(SELECT 1 FROM "+proofs+" s WHERE s.guild_id=c.guild_id AND s.novel_id=c.novel_id AND s.forum_id=p.forum_id"+
+  " AND s.proof_id=json_extract(w.value,'$.proofId') AND s.body_snapshot<>c.body COLLATE BINARY))"+
+  " INSERT INTO "+proofs+"(guild_id,novel_id,forum_id,proof_id,body_snapshot) SELECT ?,?,?,m.proof_id,c.body FROM matched m JOIN community_novel_chapters c ON c.guild_id=? AND c.novel_id=? AND c.chapter_no=m.chapter_no"+
+  " WHERE (SELECT COUNT(*) FROM matched)=? AND NOT EXISTS(SELECT 1 FROM "+table+" a WHERE "+scopeWhere+
+  " AND a.archive_id=? AND (a.state='hidden' OR a.creator_id<>? OR a.refs_json<>?))"+
+  " ON CONFLICT(guild_id,novel_id,forum_id,proof_id) DO NOTHING")
+  .bind(...chunks,...args,...args,args[0],args[1],refs.length,...args,id,owner,refsJson);
  const stage=db.prepare("INSERT INTO "+table+"(guild_id,novel_id,forum_id,archive_id,creator_id,kind,start_chapter,end_chapter,refs_json,state,created_at)"+
   " SELECT a.guild_id,a.novel_id,a.forum_id,a.archive_id,a.creator_id,a.kind,a.start_chapter,a.end_chapter,a.refs_json,'preview',a.created_at"+
   " FROM (SELECT ? AS guild_id,? AS novel_id,? AS forum_id,? AS archive_id,? AS creator_id,? AS kind,? AS start_chapter,? AS end_chapter,? AS refs_json,? AS created_at) a"+
   " WHERE "+validSources+" ON CONFLICT(guild_id,novel_id,forum_id,archive_id) DO NOTHING").bind(...args,id,owner,kind,start,end,refsJson,Date.now());
- await db.batch([...saveProof,stage]);
+ await db.batch([saveProof,stage]);
  const row=await db.prepare("SELECT archive_id,kind,start_chapter,end_chapter,refs_json,state,approved_at FROM "+table+" a WHERE "+scopeWhere+" AND a.archive_id=? AND a.creator_id=? AND "+validSources).bind(...args,id,owner).first();
  if(!row||row.refs_json!==refsJson||row.state==='hidden')throw Error('archive_preview_unavailable');
  return {...summary(row),state:row.state,refs:refs.map(displayRef)};
