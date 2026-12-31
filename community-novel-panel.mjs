@@ -23,7 +23,7 @@ const link=(label,url)=>({type:2,style:5,label,url});
 const base=(content,components=[])=>({content:clip(content,1950),components,embeds:[],allowed_mentions:{parse:[]},flags:64});
 const nav=(i,editor)=>row(button(i,'小说大厅','home'),button(i,'共创中心','community'),...(editor?[button(i,'编辑控制台','editor')]:[]));
 const back=(i,page='home')=>row(button(i,'返回',''+page));
-const pager=(i,action,page,total)=>row(button(i,'上一页',action,page-1,2,page<=1),button(i,page+'/'+total,action,page,2,true),button(i,'下一页',action,page+1,2,page>=total));
+const pager=(i,action,page,total)=>row(button(i,'上一页',action,page-1,2,page<=1),button(i,page+'/'+total,'page_indicator',page,2,true),button(i,'下一页',action,page+1,2,page>=total));
 const select=(i,action,options,placeholder)=>row({type:3,custom_id:cid(i,action),placeholder,min_values:1,max_values:1,options});
 const option=(label,value,description)=>({label:safe(label,100),value:String(value),...(description?{description:safe(description,100)}:{})});
 // Compact job-bound references keep Discord custom_id below 100 characters even for recovered job IDs.
