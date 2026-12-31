@@ -77,6 +77,17 @@ export async function previewReaderArchive(env,i,input){
  if(!row||row.refs_json!==refsJson||row.state==='hidden')throw Error('archive_preview_unavailable');
  return {...summary(row),state:row.state,refs:refs.map(displayRef)};
 }
+// Private, owner-bound preview pagination for a multi-page confirmation UI.
+// No other editor can read a previous editor's staged preview, even if authorized now.
+export async function readReaderArchivePreview(env,i,id,{offset=0,limit=3}={}){
+ const {db,args,owner}=scope(env,i,true);safePage(offset,limit,3);if(!entryId(id))throw Error('invalid_archive_id');
+ try{
+  const row=await db.prepare("SELECT a.archive_id,a.kind,a.start_chapter,a.end_chapter,a.approved_at,a.state,a.refs_json FROM "+table+" a WHERE "+scopeWhere+" AND a.archive_id=? AND a.creator_id=? AND a.state IN ('preview','approved') AND "+validSources).bind(...args,id,owner).first();
+  if(!row)return null;
+  const refs=JSON.parse(row.refs_json);
+  return {...summary(row),state:row.state,total:refs.length,refs:refs.slice(offset,offset+limit).map(displayRef)};
+ }catch(e){if(missingArchive(e))return null;throw e;}
+}
 // Confirm exactly the staged id. No approval on pending/unpublished, changed jobs,
 // changed publication location/version, missing evidence or a different server/account.
 export async function approveReaderArchive(env,i,id){
