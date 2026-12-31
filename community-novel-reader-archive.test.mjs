@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {previewReaderArchive,approveReaderArchive,hideReaderArchive,listReaderArchive,readReaderArchive} from './community-novel-reader-archive.mjs';
+import {previewReaderArchive,readReaderArchivePreview,approveReaderArchive,hideReaderArchive,listReaderArchive,readReaderArchive} from './community-novel-reader-archive.mjs';
 
 const gid='12345678901234567',forum='22345678901234567',editor='32345678901234567',reader='42345678901234567';
 const otherGuild='12345678901234568',otherForum='22345678901234568';
@@ -140,4 +140,15 @@ test('withdrawn or removed chapter source suppresses its entire public archive; 
  sqlite.prepare('UPDATE community_novel_publications SET status=? WHERE chapter_no=1').run('published');
  sqlite.prepare('DELETE FROM community_novel_chapters WHERE chapter_no=2').run();
  assert.equal(await readReaderArchive(env,rd,p.id),null);
+});
+test('private preview paging is owner-bound and rechecks every source, distinct from public read',async()=>{
+ const {env,ed,rd,add,sqlite}=setup();for(let j=1;j<=4;j++)add(j);
+ const p=await previewReaderArchive(env,ed,recap(1,2,3,4));
+ assert.deepEqual((await readReaderArchivePreview(env,ed,p.id,{offset:3})).refs.map(r=>r.chapterNo),[4]);
+ assert.equal(await readReaderArchive(env,rd,p.id),null);
+ await assert.rejects(readReaderArchivePreview(env,rd,p.id),/scope/);
+ assert.equal(await readReaderArchivePreview({...env,DEVELOPER_DISCORD_USER_ID:reader},rd,p.id),null);
+ sqlite.prepare('UPDATE community_novel_publications SET status=? WHERE chapter_no=1').run('withdrawn');
+ assert.equal(await readReaderArchivePreview(env,ed,p.id,{offset:3}),null);
+ assert.equal(await approveReaderArchive(env,ed,p.id),false);
 });
