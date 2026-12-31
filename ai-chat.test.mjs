@@ -1360,3 +1360,26 @@ test('novel system instruction ignores global tavern persona and internal action
  for(const secret of ['全局酒馆人设','私有知识','私有身份','私密关系'])assert(!prompt.includes(secret));
  assert.match(makeSystemInstruction('全局酒馆人设','chat'),/全局酒馆人设/);
 });
+test('forum system replies use only public context, deduplicate, and leave ordinary chat persona unchanged',async t=>{
+ const db=fakeDb(),originalPrepare=db.prepare.bind(db);
+ const guild='811111111111111111',forum='822222222222222222',thread='833333333333333333',ordinary='844444444444444444',user='855555555555555555',bot='866666666666666666',unverified='877777777777777777';
+ db.state.persona='普通聊天角色专属标记';db.state.longMemory.push({guild_id:guild,user_id:user,key:'private',value:'私人记忆禁止出现在系统论坛',updated_at:1});
+ db.prepare=(sql)=>{let q=originalPrepare(sql);if(sql.includes('community_novel_')){q.first=async()=>sql.includes('COUNT(*) AS total')?{total:0}:null;q.all=async()=>({results:[]});}return q;};
+ const env={BOT_TOKEN:'fake-bot',GEMINI_API_KEY:'fake-gemini',GEMINI_API_BASE_URL:'https://example.test/v1',CHAT_DB:db,AI_REQUEST_LOG_ENABLED:'false',COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_FORUM_MANAGEMENT_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:guild,COMMUNITY_NOVEL_FORUM_ID:forum};
+ const calls=[],posts=[],message=(channel,id)=>({id,guild_id:guild,channel_id:channel,author:{id:user,username:'测试用户'},content:'<@'+bot+'> 查询系统奖励'});
+ t.mock.method(globalThis,'fetch',async(url,o={})=>{
+  if(url.endsWith('/channels/'+thread))return Response.json({id:thread,guild_id:guild,type:11,parent_id:forum});
+  if(url.endsWith('/channels/'+ordinary))return Response.json({id:ordinary,guild_id:guild,type:0});
+  if(url.endsWith('/channels/'+unverified))return new Response('',{status:403});
+  if(url.includes('example.test')){calls.push(JSON.parse(o.body));return Response.json({choices:[{message:{content:'测试回复'}}]});}
+  if(url.endsWith('/messages')&&o.method==='POST'){posts.push(JSON.parse(o.body));return new Response('{}');}
+  return new Response('{}');
+ });
+ assert.equal(await replyToMention(env,message(thread,'inside-1'),bot),true);
+ assert.equal(calls.length,1);const text=JSON.stringify(calls[0]);assert.match(text,/系统终端/);assert(!text.includes('私人记忆禁止出现在系统论坛'));assert(!text.includes('普通聊天角色专属标记'));assert.equal(calls[0].max_tokens,512);assert.match(posts[0].content,/系统 · 红小豆/);assert.deepEqual(posts[0].allowed_mentions,{parse:[]});assert.equal(db.state.history.length,0);
+ assert.equal(await replyToMention(env,message(thread,'inside-1'),bot),false);assert.equal(calls.length,1);assert.equal(posts.length,1);
+ await replyToMention(env,message(ordinary,'ordinary-1'),bot);assert.equal(calls.length,2);assert.ok(!JSON.stringify(calls[1]).includes('你是红小豆在本小说论坛'));assert.ok(JSON.stringify(calls[1]).includes('小酒馆'));assert.ok(db.state.history.length>0);
+ const oldPosts=posts.length;
+ await replyToMention(env,message(unverified,'unknown-1'),bot);assert.equal(calls.length,2);assert.equal(posts.length,oldPosts+1,'unverified channel must get a safe error instead of a silent drop');assert.match(posts.at(-1).content,/频道.*暂时|暂时.*频道/);assert.deepEqual(posts.at(-1).allowed_mentions,{parse:[]});
+ assert.equal(await replyToMention(env,message(unverified,'unknown-1'),bot),false);assert.equal(calls.length,2);assert.equal(posts.length,oldPosts+1);
+});
