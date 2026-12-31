@@ -4,6 +4,7 @@ import {readNovelWork,readNovelChapter} from './community-novel.mjs';
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals} from './community-novel-proposals.mjs';
 import {dailySchedule,initDailySchema} from './community-novel-daily.mjs';
+import {styleNovelSurface} from './community-novel-appearance.mjs';
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
 const fixed=[['home','小说大厅 · 连载总目录','小说大厅'],['cast','群友参演登记处','人物档案'],['proposals','群友提案委员会','群友提案'],['rewards','SOYO的系统奖励图鉴','系统图鉴']];
 const tags=['小说大厅','小说正文','剧情投票','群友提案','人物档案','系统图鉴'];
@@ -15,10 +16,10 @@ const schema=[
 ];
 const clip=(s,n)=>{let x=String(s??'').slice(0,n);return /[\uD800-\uDBFF]$/.test(x)?x.slice(0,-1):x;};
 const link=(g,t)=>'https://discord.com/channels/'+g+'/'+t;
-const btn=(label,action)=>({type:2,style:2,label,custom_id:'novel-public:'+action});
+const btn=(label,action,style=2)=>({type:2,style,label,custom_id:'novel-public:'+action});
 const urlBtn=(label,url)=>({type:2,style:5,label,url});
 const row=(...components)=>({type:1,components});
-const msg=(content,components=[])=>({content:clip(content,1950),components,allowed_mentions:{parse:[]}});
+const msg=(content,components=[])=>styleNovelSurface({content:clip(content,1950),components,allowed_mentions:{parse:[]}},{publicPost:true});
 function scope(env,g){
  const f=env.COMMUNITY_NOVEL_FORUM_ID;
  if(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_FORUM_MANAGEMENT_ENABLED!=='1'||!snow(g)||g!==env.COMMUNITY_NOVEL_TEST_GUILD_ID||!snow(f)||!env.CHAT_DB||!env.BOT_TOKEN)throw Error('novel_forum_management_disabled');
@@ -122,20 +123,20 @@ async function renderForumPayload(env,g,slot,posts,now,chapters){
  const known=new Map(posts.filter(p=>p.status==='published'&&snow(p.thread_id)).map(p=>[p.slot,p.thread_id]));
  if(slot==='home'){
   const latest=chapters.rows[0];
-  const links=fixed.filter(([s])=>s!=='home'&&known.has(s)).map(([s,t])=>t+'：'+link(g,known.get(s)));
-  const vote=posts.filter(p=>/^poll-\d+$/.test(p.slot)&&p.status==='published'&&snow(p.thread_id)).sort((a,b)=>Number(b.slot.slice(5))-Number(a.slot.slice(5)))[0];if(vote)links.push('最新剧情投票：'+link(g,vote.thread_id));
+  const links=fixed.filter(([s])=>s!=='home'&&known.has(s)).map(([s,t])=>'['+t+']('+link(g,known.get(s))+')');
+  const vote=posts.filter(p=>/^poll-\d+$/.test(p.slot)&&p.status==='published'&&snow(p.thread_id)).sort((a,b)=>Number(b.slot.slice(5))-Number(a.slot.slice(5)))[0];if(vote)links.push('[最新剧情投票]('+link(g,vote.thread_id)+')');
   const source=latest?await readNovelChapter(db,g,'soyo',latest.chapter_no):null;
   const poll=latest?await publishedPoll(env,g,latest.chapter_no+1):null;
   const status=await publicSerialStatus(env,g,now,poll?.p);
-  const recent=chapters.rows.map(c=>'第 '+c.chapter_no+' 章 · '+clip(c.title,32)+' '+link(g,c.thread_id)).join('\n');
+  const recent=chapters.rows.map(c=>'[第 '+c.chapter_no+' 章 · '+clip(c.title,32).replace(/[\[\]]/g,'')+']('+link(g,c.thread_id)+')').join('\n');
   // Canon and outlines may contain secret future facts. Use only a literal public prose excerpt.
   const excerpt=source?.body?clip(source.body.replace(/\s+/g,' '),150):'尚未解锁正文。';
-  return msg('## 【系统终端 · 红小豆】\n**身为服主的我，竟然觉醒了三角洲行动系统**\n*我们永远不知道 SOYO 的系统奖励有多丰厚。*\n\n**连载档案** · 已公开 '+chapters.total+' 章\n'+(latest?'当前篇章：第 '+latest.chapter_no+' 章 · '+clip(latest.title,45):'当前篇章：序章待解锁')+'\n'+status.progress+'\n'+status.schedule+'\n'+(status.ballot?'**主线抉择** · '+status.ballot+'\n':'')+'\n**剧情回顾 · 已公开正文摘录**\n'+excerpt+'\n\n**终端入口**\n'+(links.join('\n')||'常驻终端初始化中。')+'\n\n**近期章节**\n'+(recent||'等待首章解锁。')+'\n\n点击按钮打开个人终端（仅自己可见）。',[row(btn('章节目录','catalog'),btn('共创中心','community'),btn('奖励图鉴','rewards'),...(latest?[urlBtn('最新章节',link(g,latest.thread_id))]:[]))]);
+  return msg('## 【系统终端 · 红小豆】\n**身为服主的我，竟然觉醒了三角洲行动系统**\n*我们永远不知道 SOYO 的系统奖励有多丰厚。*\n\n**连载档案** · 已公开 '+chapters.total+' 章\n'+(latest?'当前篇章：第 '+latest.chapter_no+' 章 · '+clip(latest.title,45):'当前篇章：序章待解锁')+'\n'+status.progress+'\n'+status.schedule+'\n'+(status.ballot?'**主线抉择** · '+status.ballot+'\n':'')+'\n**剧情回顾 · 已公开正文摘录**\n'+excerpt+'\n\n**终端入口**\n'+(links.join('　·　')||'常驻终端初始化中。')+'\n\n**近期章节**\n'+(recent||'等待首章解锁。'),[...(latest?[row(urlBtn('最新章节',link(g,latest.thread_id)))]:[]),row(btn('章节目录','catalog',2),btn('共创中心','community',1),btn('奖励图鉴','rewards'))]);
  }
- if(slot==='cast')return msg('## 【系统 · 参演登记】\n群友参演登记处 · 自愿申请虚构人物卡，本人确认后才用于创作。性格、语气、身份和演绎许可仅在私密面板中填写；不要在公开评论中提供私人信息。可以随时撤回后续授权，已发布章节不自动删除。',[row(btn('申请／管理角色','card'),btn('小说大厅','home'))]);
+ if(slot==='cast')return msg('## 【系统 · 参演登记】\n群友参演登记处 · 自愿申请虚构人物卡，本人确认后才用于创作。性格、语气、身份和演绎许可仅在私密面板中填写；不要在公开评论中提供私人信息。可以随时撤回后续授权，已发布章节不自动删除。',[row(btn('申请／管理角色','card',1),btn('小说大厅','home'))]);
  if(slot==='rewards'){
   const rewards=await readerRewards(env,g,{limit:5});
-  return msg('## 【系统 · 奖励图鉴】\nSOYO 的系统奖励记录 · 已公开 '+rewards.total+' 条奖励记录\n\n'+(rewards.rows.map(r=>'第 '+r.chapter_no+' 章 · '+clip(r.kind,20)+' · **'+clip(r.name,80)+'**\n'+clip(r.detail,180)).join('\n\n')||'系统奖励仍然是个谜。'),[row(btn('完整图鉴','rewards'),btn('小说大厅','home'))]);
+  return msg('## 【系统 · 奖励图鉴】\nSOYO 的系统奖励记录 · 已公开 '+rewards.total+' 条奖励记录\n\n'+(rewards.rows.map(r=>'第 '+r.chapter_no+' 章 · '+clip(r.kind,20)+' · **'+clip(r.name,80)+'**\n'+clip(r.detail,180)).join('\n\n')||'系统奖励仍然是个谜。'),[row(btn('完整图鉴','rewards',1),btn('小说大厅','home'))]);
  }
  if(slot==='proposals'){
   // Proposals are public only for the next chapter after the latest published chapter.
@@ -143,14 +144,14 @@ async function renderForumPayload(env,g,slot,posts,now,chapters){
   const chapter=(chapters.rows[0]?.chapter_no||0)+1;
   const work=await readNovelWork(db,g,'soyo');
   const proposals=work&&work.chapter_no===chapter-1?await listNovelProposals(db,g,'soyo',chapter):[];
-  return msg('## 【系统 · 剧情提案】\n群友提案委员会 · 至少 5 票赞成且赞成率达到 60% 方可通过。请勿提交现实隐私。\n\n'+(proposals.length?'当前公开轮次 · 第 '+chapter+' 章\n'+proposals.map(p=>clip(p.idea,100)+' · '+p.yes_count+' 赞成 / '+p.no_count+' 反对 · '+({open:'开放',approved:'通过',rejected:'未通过'}[p.status]||'已结算')).join('\n'):'暂无可展示的公开提案。'),[row(btn('查看／投票／提交提案','proposals'),btn('小说大厅','home'))]);
+  return msg('## 【系统 · 剧情提案】\n群友提案委员会 · 至少 5 票赞成且赞成率达到 60% 方可通过。请勿提交现实隐私。\n\n'+(proposals.length?'当前公开轮次 · 第 '+chapter+' 章\n'+proposals.map(p=>clip(p.idea,100)+' · '+p.yes_count+' 赞成 / '+p.no_count+' 反对 · '+({open:'开放',approved:'通过',rejected:'未通过'}[p.status]||'已结算')).join('\n'):'暂无可展示的公开提案。'),[row(btn('查看／投票／提交提案','proposals',1),btn('小说大厅','home'))]);
  }
  const match=/^poll-(\d{1,6})$/.exec(slot);if(!match)return null;
  const data=await publishedPoll(env,g,Number(match[1]));if(!data)return null;
  const {p,c,source}=data;
  const serial=await publicSerialStatus(env,g,now,p);
  const status=p.status==='open'?'投票开放':p.status==='tie'?'平票，等待裁决':p.winner?'已结算 · '+['A','B','C'][p.winner-1]+' 胜出':'已结算 · 无票，按原大纲推进';
- return msg('## 【系统 · 主线抉择】第 '+p.chapter+' 章\n'+clip(c?.preview||'',500)+'\n\n'+p.options.map((o,i)=>'**'+['A','B','C'][i]+'** · '+clip(o,150)+'（'+p.counts[i]+' 票）').join('\n')+'\n\n'+status+(p.status==='open'?'\n'+serial.ballot:'')+'\n来源章节：'+link(g,source.thread_id),[...(p.status==='open'?[row(...[1,2,3].map(k=>btn('投票 '+['A','B','C'][k-1],'vote-'+p.chapter+'-'+k)))]:[]),row(btn('共创中心','community'),btn('小说大厅','home'))]);
+ return msg('## 【系统 · 主线抉择】第 '+p.chapter+' 章\n'+clip(c?.preview||'',500)+'\n\n'+p.options.map((o,i)=>'**'+['A','B','C'][i]+'** · '+clip(o,150)+'（'+p.counts[i]+' 票）').join('\n')+'\n\n'+status+(p.status==='open'?'\n'+serial.ballot:'')+'\n来源章节：'+link(g,source.thread_id),[...(p.status==='open'?[row(...[1,2,3].map(k=>btn('投票 '+['A','B','C'][k-1],'vote-'+p.chapter+'-'+k,1)))]:[]),row(btn('共创中心','community'),btn('小说大厅','home'))]);
 }
 export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch,manual=false}={}){
  const g=env.COMMUNITY_NOVEL_TEST_GUILD_ID;let scoped;try{scoped=scope(env,g);}catch{return {status:'disabled'};}
