@@ -2,7 +2,7 @@
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,listNovelRewards,readNovelWork} from './community-novel.mjs';
 import {publishNovelChapter,resetRejectedPublication,initPublicationSchema,readNovelPublication} from './community-novel-forum.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
-import {applyNpc,confirmNpc,withdrawNpc,getNpc} from './community-novel-cast.mjs';
+import {applyNpc,confirmNpc,withdrawNpc,getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {readDailyStatus,dailySchedule} from './community-novel-daily.mjs';
 import {readEditorialStatus} from './community-novel-editorial.mjs';
@@ -61,6 +61,26 @@ function pageText(text,page,header){
  if(!Number.isInteger(page)||page<1||page>pages.length)return reply('页码超出范围。共 '+pages.length+' 页。');
  return reply(header+'\n第 '+page+'/'+pages.length+' 页\n\n'+pages[page-1]);
 }
+// Read and render the exact same pending job snapshot for slash commands and buttons.
+// No repeated schema initialization or re-reading the draft just to decide which buttons to show.
+export async function readNovelReviewPage(db,guild,id,page=1){
+ let j;try{j=await readNovelDraft(db,guild,id);}catch(e){if(e?.message==='novel_not_found')return {reply:reply('作品尚未初始化，请先回到编辑控制台点击「初始化」。'),job:null,valid:false};throw e;}
+ if(!j)return {reply:reply('没有待审核任务。'),job:null,valid:false};
+ let p=null,valid=false;
+ if(['draft','needs_revision'].includes(j.status)){
+  try{p=parseChapter(j.raw);}catch{}
+  if(p&&p.chapter===j.chapterNo)valid=await isCastJobCurrent(db,guild,id,j.jobId);
+ }
+ if(j.status==='needs_revision'){
+  const header='任务：'+j.jobId+'\n模型输出达到上限，原稿已保存。'+(valid?'完整结构可恢复为待审稿件，无需重新生成。':'尚不能批准；原稿保留供核对，勿急于退回。');
+  return {reply:pageText(j.raw||'暂无返回正文。',page,header),job:j,valid};
+ }
+ if(j.status!=='draft')return {reply:reply('任务：'+j.jobId+'\n状态：'+j.status+'\n'+(j.error?'错误类型：'+j.error+'\n':'')+'失败可退回。排队或请求中请勿重复生成。'),job:j,valid:false};
+ if(!p)return {reply:pageText(j.raw,page,'草稿结构无效，不能通过。任务：'+j.jobId),job:j,valid:false};
+ const editorial=await readEditorialStatus(db,guild,id,j.jobId);
+ const reviewText=editorial?'\n\n独立审稿：'+editorial.status+(editorial.report?'\n'+JSON.stringify(editorial.report,null,2):''):'\n\n尚无独立审稿报告。';
+ return {reply:pageText('第 '+p.chapter+' 章 '+p.title+'\n\n'+p.body+'\n\n次章预告：'+p.preview+'\n\n待确认剧情档案：\n'+JSON.stringify(p.canon,null,2)+'\n\n本章系统奖励：\n'+JSON.stringify(p.reward_events,null,2)+'\n\n主线候选方向：\n'+p.branch_options.map((x,k)=>['A','B','C'][k]+' · '+x).join('\n')+reviewText,page,'审稿 · '+j.jobId+(!valid?' · 任务或授权已变化，不能批准':'')),job:j,valid};
+}
 export function canManageOwnCard(env,i){return /^\d{17,20}$/.test(env.COMMUNITY_NOVEL_TEST_GUILD_ID||'')&&i.guild_id===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&/^\d{17,20}$/.test(i.member?.user?.id||'')&&!i.member.user.bot;}
 export function branchText(p){if(!p)return '当前没有主线投票。';return '**第 '+p.chapter+' 章 · 主线剧情投票**\n'+p.options.map((o,k)=>['A','B','C'][k]+' · '+o+'（'+p.counts[k]+' 票）').join('\n')+'\n状态：'+({open:'开放',tie:'平票待裁决',settled:'已结算'}[p.status]||p.status)+(p.status==='settled'?'\n结果：'+(p.winner?['A','B','C'][p.winner-1]:'无人投票，按原大纲推进'):'');}
 export function cardText(r){if(!r)return '尚未申请参演。';if(r.status==='withdrawn')return '已撤回后续使用授权；旧章节及已传输的请求不会因此自动删除。';const p=JSON.parse(r.profile);const b=p.boundaries;return '**'+p.alias+'** · '+(r.status==='active'?'已确认':'待本人确认')+'\n性格：'+p.personality+'\n语气：'+p.voice+'\n虚构身份：'+p.role+'\n演绎许可：搞笑吃瘪 '+(b.comedy?'允许':'不允许')+' / 战败 '+(b.defeat?'允许':'不允许')+' / 反派 '+(b.antagonist?'允许':'不允许')+' / 退场 '+(b.exit?'允许':'不允许')+'\n'+(r.status==='pending'?'确认编号：'+r.revision+'\n确认后，人物卡会交给 Gemini 用于小说创作，相关情节可能公开到论坛。仅填写愿意公开的虚构资料；不会读取私人聊天。':'');}
@@ -94,11 +114,7 @@ export async function handleNovelCommand(env,i){
    case '结算': return reply('已结算 '+await closeNovelProposals(db,guild,id,value('预期章节')??null)+' 项。通过条件：至少5人赞成且赞成率达到60%。');
    case '创建': {const w=await createNovel(db,guild,id);return reply('已就绪：《'+w.title+'》\n已审核 '+w.chapter_no+' 章。使用 /ai 小说 生成。');}
    case '生成': {if(!env.GEMINI_WRITER_API_KEY||!env.GEMINI_WRITER_BASE_URL)return reply('Gemini 独立写作配置尚未就绪。');const run=await readDailyStatus(db,guild,id),w=await readNovelWork(db,guild,id);if(run&&env.COMMUNITY_NOVEL_DAILY_PLAN_ENABLED==='1'&&!w?.pending_job)return reply('当前批次由独立剧情策划及每日调度接管，请查看 /ai 小说 今日大纲 和 连载状态。');if(run&&w?.chapter_no>=run.target_chapter&&!w.pending_job)return reply('当前批次已达到章节上限，先完成发布与下一轮投票。');const j=await queueNovelChapter(db,guild,id,value('方向')??'',{...(run?{maxChapter:run.target_chapter,expectedChapter:w.chapter_no+1}:{}),...(value('预期章节')!==undefined?{expectedChapter:value('预期章节')}:{} )});return reply((j.existing?'已有待处理任务：':'已排队，等待现有定时写作服务：')+j.jobId+'\n使用 /ai 小说 审稿 查看，不会自动发布。');}
-   case '审稿': {const j=await readNovelDraft(db,guild,id);if(!j)return reply('没有待审核任务。');if(j.status==='needs_revision'){let valid=false;try{const p=parseChapter(j.raw),w=await readNovelWork(db,guild,id);valid=p.chapter===w.chapter_no+1;}catch{}return reply('任务：'+j.jobId+'\n模型输出达到上限，已保存返回的内容。\n'+(valid?'完整结构已返回，可在编辑控制台恢复为待审稿件，无需再次请求；恢复后仍须审阅全文和剧情档案。':'稿件结构不完整，不能批准。要保留这版继续补全，请先不要退回。可退回后使用扩大后的输出预算重新生成。')+'\n篇幅本身不是退稿条件。');}
-    if(j.status!=='draft')return reply('任务：'+j.jobId+'\n状态：'+j.status+'\n'+(j.error?'错误类型：'+j.error+'\n':'')+'失败可退回。排队或请求中请勿重复生成。');let p;try{p=parseChapter(j.raw);}catch{return pageText(j.raw,page,'草稿结构无效，不能通过。任务：'+j.jobId);}
-    const editorial=await readEditorialStatus(db,guild,id,j.jobId);
-    const reviewText=editorial?'\n\n独立审稿：'+editorial.status+(editorial.report?'\n'+JSON.stringify(editorial.report,null,2):''):'\n\n尚无独立审稿报告。';
-    return pageText('第 '+p.chapter+' 章 '+p.title+'\n\n'+p.body+'\n\n次章预告：'+p.preview+'\n\n待确认剧情档案：\n'+JSON.stringify(p.canon,null,2)+'\n\n本章系统奖励：\n'+JSON.stringify(p.reward_events,null,2)+'\n\n主线候选方向：\n'+p.branch_options.map((x,k)=>['A','B','C'][k]+' · '+x).join('\n')+reviewText,page,'审稿 · '+j.jobId);}
+   case '审稿': return (await readNovelReviewPage(db,guild,id,page)).reply;
    case '通过': {const j=await readNovelDraft(db,guild,id);if(!j||j.jobId!==value('任务'))return reply('任务编号不匹配，请重新审稿。');const p=await approveNovelChapter(db,guild,id,j.jobId,j.raw);return reply('第 '+p.chapter+' 章已写入正式小说档案，未向群友发布。');}
    case '退回': {return reply(await rejectNovelDraft(db,guild,id,value('任务'))?'已释放草稿，可重新生成。':'任务不匹配，或仍在排队/请求中。');}
    case '目录': {if(!editor){const p=await readerChapters(env,guild,{offset:(page-1)*8,limit:8});return reply('已公开目录 · 第 '+page+' / '+Math.max(1,Math.ceil(p.total/8))+' 页\n'+(p.rows.map(r=>'第 '+r.chapter_no+' 章 '+r.title+' · https://discord.com/channels/'+guild+'/'+r.thread_id).join('\n')||'暂无公开章节。'));}const rows=await listNovelChapters(db,guild,id);return pageText(rows.map(r=>'第 '+r.chapter_no+' 章 '+r.title).join('\n')||'暂无章节。',page,'SOYO · 章节目录');}
