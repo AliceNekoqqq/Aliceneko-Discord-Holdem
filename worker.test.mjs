@@ -868,3 +868,45 @@ test('signed Discord review callback promptly acknowledges slow D1 without expos
  assert.doesNotMatch(JSON.stringify(denied),/原稿测试/);
  sqlite.close();
 });
+
+test('signed Discord full manual-editor flow proceeds via actual Worker cron and never auto-publishes',async t=>{
+ const U='123456789012345678',G='987654321098765432',C='234567890123456789',APP='345678901234567890';
+ const sqlite=new DatabaseSync(':memory:');
+ const db={prepare(sql){let args=[];return {bind(...a){args=a;return this},async first(){return sqlite.prepare(sql).get(...args)||null},async all(){return {results:sqlite.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}}}},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const stmt of statements)result.push(await stmt.run());sqlite.exec('COMMIT');return result}catch(e){sqlite.exec('ROLLBACK');throw e}}};
+ await createNovel(db,G,'soyo');
+ const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const env={CHAT_DB:db,DISCORD_APPLICATION_ID:APP,DISCORD_PUBLIC_KEY:Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('hex'),COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,DEVELOPER_DISCORD_USER_ID:U,COMMUNITY_NOVEL_DAILY_ENABLED:'0',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'0',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0',GEMINI_WRITER_API_KEY:'fixture-key',GEMINI_WRITER_BASE_URL:'https://fixture-model.test',GEMINI_WRITER_MODEL:'writer',GEMINI_NOVEL_PLAN_MODEL:'planner',GEMINI_NOVEL_REVIEW_MODEL:'reviewer',TABLES:{idFromName:s=>s,get:()=>({fetch:async()=>Response.json({})})}};
+ const plan=JSON.stringify({arc:'服主失踪',chapters:[{chapter:1,goal:'建立服主身份',beats:['群友困惑','进入虚构系统任务'],hook:'奖励悬念'}]});
+ const raw=JSON.stringify({chapter:1,title:'失踪的服主',body:'苏幽璃的虚构任务开始。'.repeat(220),canon:{summary:'测试',world:[],cast:[],threads:[]},preview:'下一章',reward_events:[],branch_options:['选项一测试','选项二测试','选项三测试']});
+ const review=JSON.stringify({verdict:'pass',checks:{continuity:true,characters:true,consent:true,decisions:true,prose:true,canon:true,preview:true},issues:[],risk_flags:[]});
+ const calls=[],patched=[];
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(String(url).startsWith('https://discord.com/api/v10/webhooks/')){assert.equal(o.method,'PATCH');const payload=JSON.parse(o.body);patched.push(payload);const ids=(payload.components||[]).flatMap(r=>r.components.map(c=>c.custom_id).filter(Boolean));return new Set(ids).size===ids.length?Response.json({}):Response.json({code:50035},{status:400});}
+  assert.equal(String(url),'https://fixture-model.test/v1/chat/completions');const b=JSON.parse(o.body);calls.push(b);
+  return Response.json({choices:[{message:{content:b.model==='planner'?plan:b.model==='writer'?raw:review},finish_reason:'stop'}]});
+ });
+ let pending=[];
+ async function click(id,user=U){
+  pending=[];patched.length=0;
+  const i={id:'1',application_id:APP,channel_id:C,guild_id:G,token:'fixture-only',member:{user:{id:user}},type:3,data:{custom_id:id},message:{flags:64}};
+  const ts=String(Math.floor(Date.now()/1000)),body=JSON.stringify(i),sig=Buffer.from(await crypto.subtle.sign('Ed25519',keys.privateKey,new TextEncoder().encode(ts+body))).toString('hex');
+  const res=await worker.fetch(new Request('https://fixture.test/interactions',{method:'POST',body,headers:{'X-Signature-Ed25519':sig,'X-Signature-Timestamp':ts}}),env,{waitUntil(p){pending.push(p)}});
+  assert.equal(res.status,200);assert.ok([4,5,6].includes((await res.json()).type));await Promise.all(pending);assert.equal(patched.length,1);return patched[0];
+ }
+ const first=await click('novel-panel:'+U+':manual_editor:0');
+ const yes=first.components.flatMap(r=>r.components).find(b=>b.label==='确认');assert.ok(yes);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n,0);
+ await click(yes.custom_id);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n,2);assert.equal(calls.length,0);
+ for(let k=0;k<8;k++){pending=[];await worker.scheduled({},env,{waitUntil(p){pending.push(p)}});await Promise.all(pending);}
+ assert.deepEqual(calls.map(c=>c.model),['planner','writer','reviewer']);
+ assert.equal(sqlite.prepare("SELECT phase FROM community_novel_manual_edits").get().phase,'human');
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_chapters').get().n,0);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_daily_runs').get().n,0);
+ const draft=await click('novel-panel:'+U+':draft:1');
+ const approve=draft.components.flatMap(r=>r.components).find(b=>b.label==='批准当前稿件');assert.ok(approve&&!approve.disabled);
+ const confirmation=await click(approve.custom_id);const confirm=confirmation.components.flatMap(r=>r.components).find(b=>b.label==='确认');assert.ok(confirm);
+ await click(confirm.custom_id);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_chapters').get().n,1);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_daily_runs').get().n,0);
+ assert.equal(calls.length,3);sqlite.close();
+});

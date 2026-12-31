@@ -1,7 +1,7 @@
 // Private, owner-bound novel navigation using native Discord components.
 import {canUseNovel,canParticipateNovel,canManageOwnCard,handleNovelCommand,readNovelReviewPage,branchText,cardText} from './community-novel-ui.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
-import {readNovelWork,readNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter} from './community-novel.mjs';
+import {readNovelWork,readNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,approveNovelChapter} from './community-novel.mjs';
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals,isProposalWindowClosed} from './community-novel-proposals.mjs';
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
@@ -9,6 +9,8 @@ import {initPublicationSchema,readNovelPublication} from './community-novel-foru
 import {readDailyStatus} from './community-novel-daily.mjs';
 import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 import {styleNovelSurface} from './community-novel-appearance.mjs';
+import {readManualRun} from './community-novel-manual-state.mjs';
+import {manualStartSnapshot,startManualEditor,readManualEditorStatus,formatManualEditorStatus} from './community-novel-manual-editor.mjs';
 import {writerDiagnosticConfig,runWriterDiagnostic,formatWriterDiagnostic} from './community-novel-writer-diagnostics.mjs';
 const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
 const P='novel-panel:',uid=i=>i.member?.user?.id;
@@ -37,7 +39,7 @@ function parse(i){
 }
 export function isNovelReviewClick(i){return i.type===3&&parse(i)?.action==='draft';}
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set(['writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
+const editorActions=new Set(['manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(editorActions.has(action))return canUseNovel(env,i);
@@ -232,11 +234,28 @@ async function renderPanel(env,i,action='home',arg='0'){
  }
  if(action==='editor'){
   const w=await readNovelWork(db,g,n),run=await readDailyStatus(db,g,n);
-  return base('## 编辑控制台\n'+(w?'累计审核 '+w.chapter_no+' 章 · '+(w.pending_job?'有待处理稿件':'暂无待处理稿件'):'作品尚未初始化。')+(run?'\n每日批次：'+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章':'\n当前无每日批次。')+'\n\n**连载流程**　生成 → 审稿 → 发布\n**群友共创**　提案结算 / 主线投票\n**论坛维护**　查看公开终端同步进度',[
+  return base('## 编辑控制台\n'+(w?'累计审核 '+w.chapter_no+' 章 · '+(w.pending_job?'有待处理稿件':'暂无待处理稿件'):'作品尚未初始化。')+(run?'\n每日批次：'+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章':'\n当前无每日批次。')+'\n\n**连载流程**　快速生成／完整写稿 → 审稿 → 发布\n**群友共创**　提案结算 / 主线投票\n**论坛维护**　查看公开终端同步进度',[
    row(button(i,'连载状态','status'),button(i,'今日大纲','outline',1),button(i,'初始化','create')),
    row(button(i,'生成下一章','generate',0,w&&!w.pending_job?1:2),button(i,'审稿','draft',1,w?.pending_job?1:2),button(i,'发布管理','publish_list',1)),
    row(button(i,'结算提案','settle'),button(i,'开启主线','branch_open'),button(i,'结算主线','branch_close')),
-   row(button(i,'论坛初始化与维护','forum_admin'),button(i,'写作 API 诊断','writer_diag')),nav(i,true)]);
+   row(button(i,'完整写稿','manual_editor',0,1),button(i,'论坛初始化与维护','forum_admin'),button(i,'写作 API 诊断','writer_diag')),nav(i,true)]);
+ }
+ if(action==='manual_editor'||action==='manual_status'||action==='manual_editor_yes'){
+  let status=await readManualEditorStatus(env,g);
+  const controls=[row(button(i,'刷新写稿进度','manual_status'),button(i,'查看审稿','draft',1),button(i,'返回控制台','editor'))];
+  if(action==='manual_editor_yes'){
+   const m=/^(\d{1,6})_(\d{1,9})$/.exec(arg);
+   if(!m)return base('写稿确认已经失效，请重新打开完整写稿。',[back(i,'editor')]);
+   if(status)return base('已有完整写稿任务，不会重复创建。\n\n'+formatManualEditorStatus(status),controls);
+   let r;try{r=await startManualEditor(env,g,Number(m[1]),Number(m[2]));}catch(e){return base('未启动完整写稿：'+({novel_proposals_unsettled:'先结算提案',novel_branch_unsettled:'先结算主线投票',novel_state_changed:'任务状态已变化，请重新确认'}[e.message]||'请查看连载状态与配置。'),[back(i,'editor')]);}
+   if(!r.jobId||r.existing||r.status==='stale_or_busy')return base('已有任务、批次或进度发生变化，请重新确认。没有新建写稿任务。',[back(i,'editor')]);
+   status=await readManualEditorStatus(env,g);
+   return base('已确认本章完整写稿。\n\n'+formatManualEditorStatus(status),controls);
+  }
+  if(status)return base(formatManualEditorStatus(status),controls);
+  const start=await manualStartSnapshot(env,g);
+  if(start.status!=='ready')return base('## 完整写稿\n'+({pending:'已有待处理稿件，完整写稿不会覆盖或接管它。请先处理当前稿件。',daily_active:'每日批次正在运行，不能启动独立手动写稿。',novel_missing:'先初始化作品。',writer_unconfigured:'写作 API 尚未配置。'}[start.status]||'当前不可用。'),controls);
+  return confirm(i,'## 第 '+start.chapter+' 章 · 完整写稿\n独立策划 → 正文 → 独立 AI 审稿 → 必要时自动返修一次并重新审稿 → 人工决定。最多五次模型请求；不会自动批准、公开发布或开启日更。确认后开始，已有稿件不会被覆盖。','manual_editor_yes',start.chapter+'_'+start.jobCount,'editor');
  }
  if(action==='writer_diag'||action==='writer_models'||action==='writer_generate_yes'){
   const config=writerDiagnosticConfig(env);
@@ -274,7 +293,7 @@ async function renderPanel(env,i,action='home',arg='0'){
    else if(j?.status==='needs_revision')components.push(row(button(i,'恢复完整稿','recover',ref,1,!review.valid),button(i,'退回截断稿','reject',ref,4)));
    else if(j&&['blocked','unknown'].includes(j.status))components.push(row(button(i,'退回失败任务','reject',ref,4)));
   }
-  components.push(row(button(i,'刷新',action,page),button(i,'返回控制台','editor')));
+  components.push(row(button(i,'刷新',action,page),...(review?.job?.manualPhase?[button(i,'完整写稿进度','manual_status')]:[]),button(i,'返回控制台','editor')));
   return base(r.data.content,components);
  }
  if(action==='recover'){
@@ -292,7 +311,19 @@ async function renderPanel(env,i,action='home',arg='0'){
  }
  if(action==='approve'||action==='reject'){
   const j=await resolveDraftRef(db,g,n,arg);if(!j)return base('稿件已经变化，请重新打开审稿。',[back(i,'draft')]);
-  return confirm(i,(action==='approve'?'确认已审阅当前稿件的全部正文、人物授权和剧情档案，批准写入正式存档？':'确认退回此任务？未确定的网络请求可能已计费。')+'\n任务：'+j.jobId,action+'_yes',await draftRef(j.jobId),'draft');
+  const manual=action==='approve'?await readManualRun(db,g,n,j.jobId):null;
+  if(manual&&manual.phase!=='human')return base('完整写稿尚未结束，不能批准。请等待独立审稿。',[back(i,'draft')]);
+  const warning=manual&&manual.reason!=='manual_review_pass'?'\n注意：独立审稿未给出无风险通过结论（'+manual.reason+'）。此次批准是人工决定，不代表 AI 审稿通过。':'';
+  return confirm(i,(action==='approve'?'确认已审阅当前稿件的全部正文、人物授权和剧情档案，批准写入正式存档？'+warning:'确认退回此任务？未确定的网络请求可能已计费。')+'\n任务：'+j.jobId,warning?'approve_override_yes':action+'_yes',await draftRef(warning?j.jobId+'\0'+manual.reason:j.jobId),'draft');
+ }
+ if(action==='approve_override_yes'){
+  // Only this owner-bound button is emitted with an explicit human-risk warning.
+  // Bind the acknowledgement to the exact current job and terminal reason; never pass
+  // a generic override through the public slash command or accept an old confirmation.
+  const j=await readNovelDraft(db,g,n),manual=j?await readManualRun(db,g,n,j.jobId):null;
+  if(!j||manual?.phase!=='human'||manual.reason==='manual_review_pass'||arg!==await draftRef(j.jobId+'\0'+manual.reason))return base('稿件或风险提示已变化；请重新打开审稿并确认。',[back(i,'draft')]);
+  try{const p=await approveNovelChapter(db,g,n,j.jobId,j.raw,{manualOverrideReason:manual.reason});return base('第 '+p.chapter+' 章已人工批准并写入正式小说档案，未向群友发布。',[back(i,'draft')]);}
+  catch{return base('稿件或授权已变化，不能批准；请重新审稿。',[back(i,'draft')]);}
  }
  if(action==='approve_yes'||action==='reject_yes'){
   const j=await resolveDraftRef(db,g,n,arg);if(!j)return base('稿件已经变化，请重新打开审稿。',[back(i,'draft')]);

@@ -4,6 +4,7 @@ import {readNovelWork,parseChapter,approveNovelChapter} from './community-novel.
 import {isCastJobCurrent} from './community-novel-cast.mjs';
 import {writingSkill,SOYO_AUDIENCE,SOYO_IDENTITY_FACT} from './community-novel-writing-skill.mjs';
 import {deltaReference,fitGameReference} from './community-novel-delta-reference.mjs';
+import {readManualRun} from './community-novel-manual-state.mjs';
 export const REVIEW_PURPOSE='群友共创连载：独立审稿，不写正文。';
 const checks=['continuity','characters','consent','decisions','prose','canon','preview'];
 export function parseEditorialReview(raw){
@@ -40,9 +41,10 @@ export async function readEditorialStatus(db,g,n,source){
  let report=null;if(row.status==='draft'){try{report=parseEditorialReview(row.draft);}catch{}}
  return {reviewJobId:row.review_job_id,revisionJobId:row.revision_job_id,status:row.status,report,error:row.error};
 }
-export async function runEditorialTick(env,g,n,source){
- if(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED!=='1'||g!==env.COMMUNITY_NOVEL_TEST_GUILD_ID||n!=='soyo'||!env.CHAT_DB)return {status:'disabled'};
+export async function runEditorialTick(env,g,n,source,{manual=false}={}){
+ if(env.COMMUNITY_NOVEL_ENABLED!=='1'||(!manual&&env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED!=='1')||g!==env.COMMUNITY_NOVEL_TEST_GUILD_ID||n!=='soyo'||!env.CHAT_DB)return {status:'disabled'};
  const db=env.CHAT_DB,w=await readNovelWork(db,g,n);if(!w||w.pending_job!==source)return {status:'source_changed'};
+ const run=await readManualRun(db,g,n,source);if(manual?run?.phase!=='writing':!!run)return {status:'manual_editor_owned'};
  const j=await db.prepare('SELECT id,brief,status,draft FROM ai_writing_jobs WHERE id=?').bind(source).first();
  if(j?.status!=='draft')return {status:'source_not_ready'};
  if(!await isCastJobCurrent(db,g,n,source))return {status:'human_review',reason:'novel_cast_changed'};
@@ -50,7 +52,7 @@ export async function runEditorialTick(env,g,n,source){
  const existing=await readEditorialStatus(db,g,n,source);
  if(!existing){
   let payload;try{payload=buildEditorialBrief(brief,j.draft);}catch{return {status:'human_review',reason:'invalid_review_budget'};}
-  const review='novel-review-'+crypto.randomUUID(),now=Date.now();
+  const review=(manual?'novel-review-manual-':'novel-review-')+crypto.randomUUID(),now=Date.now();
   const result=await db.batch([
    db.prepare("INSERT INTO community_novel_reviews(guild_id,novel_id,chapter_no,source_job_id,review_job_id,created_at) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND pending_job=? AND chapter_no=?) AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status='draft' AND draft=?) AND EXISTS(SELECT 1 FROM community_novel_cast_jobs WHERE job_id=? AND guild_id=? AND novel_id=? AND version=COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)) ON CONFLICT(source_job_id) DO NOTHING").bind(g,n,p.chapter,source,review,now,g,n,source,p.chapter-1,source,j.draft,source,g,n,g,n),
    db.prepare("INSERT INTO ai_writing_jobs(id,brief,status,created_at,updated_at) SELECT ?,?,'queued',?,? WHERE EXISTS(SELECT 1 FROM community_novel_reviews WHERE source_job_id=? AND review_job_id=?)").bind(review,payload,now,now,source,review),
@@ -63,10 +65,11 @@ export async function runEditorialTick(env,g,n,source){
  const report=existing.report,risk=needsHuman(brief,p);
  if(report.verdict==='human'||report.risk_flags.length||risk)return {status:'human_review',reason:risk||'editorial_risk'};
  if(report.verdict==='pass'){
+  if(manual)return {status:'human_review',reason:'manual_review_pass'};
   if(env.COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED!=='1')return {status:'human_review',reason:'auto_approval_disabled'};
   await approveNovelChapter(db,g,n,source,j.draft);return {status:'auto_approved',chapter:p.chapter};
  }
- if(env.COMMUNITY_NOVEL_AUTO_REVISE_ENABLED!=='1')return {status:'human_review',reason:'auto_revision_disabled'};
+ if(!manual&&env.COMMUNITY_NOVEL_AUTO_REVISE_ENABLED!=='1')return {status:'human_review',reason:'auto_revision_disabled'};
  const parent=await db.prepare('SELECT source_job_id FROM community_novel_reviews WHERE guild_id=? AND novel_id=? AND revision_job_id=?').bind(g,n,source).first();
  if(parent||existing.revisionJobId)return {status:'human_review',reason:'revision_limit'};
  let payload;try{payload=revisionBrief(brief,report.issues);}catch{return {status:'human_review',reason:'invalid_revision_budget'};}
