@@ -29,3 +29,17 @@ test('scope, malformed URL, redirect and failed requests never leak raw error te
 test('generation response must contain usable text and must not reveal key',async()=>{
  const e=env();const r=await runWriterDiagnostic(e,guild,'generate',{now:60000,fetcher:async()=>Response.json({choices:[{message:{content:key}}]})});assert.equal(r.reason,'invalid_response');assert(!JSON.stringify(r).includes(key));
 });
+
+test('editor-only diagnostic panel is private and generation requires explicit confirmation',async()=>{
+ const {renderNovelPanel,handleNovelPanelInteraction}=await import('./community-novel-panel.mjs');
+ const e={...env(),DEVELOPER_DISCORD_USER_ID:'111111111111111111',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',COMMUNITY_NOVEL_FORUM_ID:'222222222222222222'};
+ const editor={type:3,guild_id:guild,channel_id:e.COMMUNITY_NOVEL_FORUM_ID,member:{user:{id:e.DEVELOPER_DISCORD_USER_ID}}};
+ const panel=await renderNovelPanel(e,editor,'writer_diag');assert.equal(panel.flags,64);assert.match(panel.embeds[0].description,/pg-test/);assert(!JSON.stringify(panel).includes(key));
+ const buttons=panel.components.flatMap(r=>r.components);assert(buttons.some(b=>b.label==='检测模型列表'));
+ const gen=buttons.find(b=>b.label==='最小生成测试');assert(gen);
+ const confirmation=await handleNovelPanelInteraction(e,{...editor,data:{custom_id:gen.custom_id}});
+ assert.match(confirmation.embeds[0].description,/可能产生少量费用/);assert(confirmation.components[0].components.some(b=>b.label==='确认'));
+ const other={...editor,member:{user:{id:'333333333333333333'}}};
+ const denied=await renderNovelPanel(e,other,'writer_diag');assert.match(denied.embeds[0].description,/没有相应权限/);
+ const forged=await handleNovelPanelInteraction(e,{...other,data:{custom_id:'novel-panel:333333333333333333:writer_generate_yes:0'}});assert.match(forged.embeds[0].description,/不属于你|未开放/);
+});
