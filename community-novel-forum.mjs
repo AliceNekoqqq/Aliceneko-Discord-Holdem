@@ -9,7 +9,7 @@ export function forumPayload(chapter,tag,options=[]){
  const name=Array.from(prefix+chapter.title.replace(/[\r\n\t]/g,' ')).reduce((s,ch)=>s.length+ch.length<=100?s+ch:s,'');
  const marker='SOYO连载 · 第'+chapter.chapter_no+'章';
  const full=chapter.body.length<=5400;
- const message={content:'**'+prefix+chapter.title+'**\n虚构娱乐连载 · 欢迎在本帖讨论。'+(full?'':'\n正文较长，完整版见附件。'),allowed_mentions:{parse:[]},embeds:splitText(full?chapter.body:chapter.body.slice(0,1500),3800).map((description,i)=>({description,...(i===0?{color:11352991,footer:{text:marker}}:{color:11352991})}))};
+ const message={content:'**'+prefix+chapter.title+'**\n【系统公告】本章档案已解锁。虚构娱乐连载 · 欢迎在本帖讨论。'+(full?'':'\n正文较长，完整版见附件。'),allowed_mentions:{parse:[]},embeds:splitText(full?chapter.body:chapter.body.slice(0,1500),3800).map((description,i)=>({description,...(i===0?{color:11352991,footer:{text:marker}}:{color:11352991})}))};
  if(options.length===3){message.content+='\n\n**明日剧情预告**\n'+chapter.preview+'\n'+options.map((x,i)=>['A','B','C'][i]+' · '+x).join('\n')+'\n通过 /ai 小说 主线查看 与 主线投票 参与（以投票开放状态为准）。';}
  if(options.length===3)message.components=[{type:1,components:options.map((_,i)=>({type:2,style:2,label:'投票 '+['A','B','C'][i],custom_id:'novel-branch:'+(chapter.chapter_no+1)+':'+(i+1)}))}];
  const payload={name,message,...(tag?{applied_tags:[tag]}:{})};
