@@ -1,4 +1,5 @@
 import {novelCommandGroup,handleNovelCommand} from './community-novel-ui.mjs';
+import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemReply,NOVEL_SYSTEM_PROMPT} from './community-novel-system-chat.mjs';
 import {redBeanVoicePost} from './chat-voice.mjs';
 import {chatRetryButtons} from './chat-retry.mjs';
 import {HONGXIAODOU_PROMPT_PREFIX} from './hongxiaodou-prompt-prefix.mjs';
@@ -101,6 +102,7 @@ export function developerIdentityContext(env = {}, message = {}) {
 }
 
 export function makeSystemInstruction(persona = "", context = "chat", emojiTokens = [], knowledge = "", speakerIdentity = "", runtimeData = {}) {
+  if(context==='novel-system')return NOVEL_SYSTEM_PROMPT+'\n以下为公开连载资料，不含后台设定：\n'+JSON.stringify(runtimeData.novelPublic||{});
   if(context==='appearance')return [
     '你是红小豆的私密外貌标签助手。把用户给自己的角色或形象描述整理成 NovelAI 能用的英文外貌标签，支持中文、英文和中英混合。',
     '只输出 JSON 对象，格式为 {"reply":"简短中文回应或一个确有必要的追问","tags":"ash blonde hair, long wavy hair, elf ears"}。tags 是完整候选，用英文逗号分隔，单行，最多1600字符。信息不足以做任何改动时填 null，程序将保留原标签。',
@@ -175,7 +177,7 @@ export function buildGenerateContentRequest(contents, persona = "", context = "c
   return {
     systemInstruction:{parts:[{text:makeSystemInstruction(persona, context, emojiTokens, knowledge, speakerIdentity,runtimeData)}]},
     contents,
-    generationConfig:{temperature:context === "game" ? 0.85 : ['ugc','appearance'].includes(context) ? 0.2 : 0.7,maxOutputTokens:context==='appearance'?APPEARANCE_MAX_OUTPUT_TOKENS:context==='welcome'?256:context === 'ugc'?3072:context === "game" ? 512 : (runtimeData.imageGeneration?2048:CHAT_MAX_OUTPUT_TOKENS),...(context==='appearance'?{thinkingConfig:{thinkingLevel:"LOW"}}:{}),...((context==='appearance'||runtimeData.imageGeneration||runtimeData.redPacketExtraction||runtimeData.tavernOrderExtraction||runtimeData.relationshipExtraction||runtimeData.flowerOrderExtraction)?{responseMimeType:"application/json"}:{})},
+    generationConfig:{temperature:context === "game" ? 0.85 : ['ugc','appearance'].includes(context) ? 0.2 : 0.7,maxOutputTokens:context==='appearance'?APPEARANCE_MAX_OUTPUT_TOKENS:context==='welcome'?256:context === 'ugc'?3072:['game','novel-system'].includes(context) ? 512 : (runtimeData.imageGeneration?2048:CHAT_MAX_OUTPUT_TOKENS),...(context==='appearance'?{thinkingConfig:{thinkingLevel:"LOW"}}:{}),...((context==='appearance'||runtimeData.imageGeneration||runtimeData.redPacketExtraction||runtimeData.tavernOrderExtraction||runtimeData.relationshipExtraction||runtimeData.flowerOrderExtraction)?{responseMimeType:"application/json"}:{})},
     store:false
   };
 }
@@ -193,7 +195,7 @@ export function buildOpenAIChatRequest(contents, persona = "", context = "chat",
     model,
     messages,
     temperature:context === "game" ? 0.85 : ['ugc','appearance'].includes(context) ? 0.2 : 0.7,
-    max_tokens:context==='appearance'?APPEARANCE_MAX_OUTPUT_TOKENS:context==='welcome'?256:context === 'ugc'?3072:context === "game" ? 512 : (runtimeData.imageGeneration?2048:CHAT_MAX_OUTPUT_TOKENS),
+    max_tokens:context==='appearance'?APPEARANCE_MAX_OUTPUT_TOKENS:context==='welcome'?256:context === 'ugc'?3072:['game','novel-system'].includes(context) ? 512 : (runtimeData.imageGeneration?2048:CHAT_MAX_OUTPUT_TOKENS),
     stream:false,
     ...(context==='appearance'?{reasoning_effort:"low"}:{}),
     ...((context==='appearance'||runtimeData.imageGeneration||runtimeData.redPacketExtraction||runtimeData.tavernOrderExtraction||runtimeData.relationshipExtraction||runtimeData.flowerOrderExtraction)?{response_format:{type:"json_object"}}:{})
@@ -340,7 +342,7 @@ export async function generateGemini(env, contents, context = "chat", fetcher = 
   const model = validTextModel(configuredModel) ? configuredModel : defaultModel;
   const openAI=Boolean(env.GEMINI_API_BASE_URL);
   let retries=0;
-  const retryLimit=runtimeData.imageReplyRepair||runtimeData.imagePromptRefine||context==='appearance'?0:GEMINI_MAX_RETRIES;
+  const retryLimit=runtimeData.imageReplyRepair||runtimeData.imagePromptRefine||['appearance','novel-system'].includes(context)?0:GEMINI_MAX_RETRIES;
   if(contents.some(item=>item.parts?.some(part=>part.imageUrl))) {
     while(true){try{contents=await nativeImageContents(contents,fetcher);break;}catch(error){console.warn('ai_image_download_failed',{reason:error.message});if(error.retryable===false||retries>=retryLimit)throw error;await wait(retryDelay(null,retries++));}}
   }
@@ -415,6 +417,7 @@ export async function generateGemini(env, contents, context = "chat", fetcher = 
     }
     if(context==='appearance'&&/^(length|max_tokens|max_output_tokens)$/i.test(result.finishReason))throw Error('appearance_output_truncated');
     if(runtimeData.redPacketExtraction||runtimeData.imageGeneration||context==='appearance'){if(result.answer.length>20000)throw Error('tool_output_too_large');return result.answer;}
+    if(context==='novel-system')return clampReply(result.answer);
     if(context==='ugc'){
       if(result.answer.length>20000)throw new Error('ugc_output_too_large');
       return result.answer;
@@ -892,6 +895,28 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
   const userId = String(message.author?.id || "");
   const channelId = String(message.channel_id || "");
   const content = clamp(textValue(textValue(message.content).replace(new RegExp("<@!?" + botId + ">","g")," ")),MAX_USER_CHARS);
+  // Route the verified forum before normal persona, memory, transactions or image tooling.
+  const systemScope=await novelSystemScope(env,message);
+  if(systemScope!=='outside'){
+    if(systemScope==='unknown'){
+      console.warn('novel_system_scope_unverified',{channelId});
+      // Do not leak ordinary personal memory into a potentially public novel thread.
+      return true;
+    }
+    try{
+      if(!retryMessageId&&db){
+        const claim=await db.prepare("INSERT OR IGNORE INTO ai_processed_messages (message_id, created_at) VALUES (?, ?)").bind(String(message.id),Date.now()).run();
+        if(claim.meta?.changes===0)return false;
+      }
+      let reply;
+      try{
+        const novelPublic=await novelSystemPublicContext(env,guildId);
+        reply=await generateGemini(env,[{role:'user',parts:[{text:novelSystemInput(content)}]}],'novel-system',fetch,[],'',waitForRetry,'',{novelPublic});
+      }catch{reply='终端暂时无法读取连载档案。请以小说大厅及已发布章节为准。';}
+      await sendChannelReply(env,message,novelSystemReply(reply),null,null,null,{retryMessageId});
+    }catch{console.warn('novel_system_chat_failed',{channelId});}
+    return true;
+  }
   let memoryOn = true;
   let history = [];
   let longMemory=[];

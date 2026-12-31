@@ -1353,3 +1353,10 @@ test('a second summary cannot recover the first through Discord, reply reference
  assert.doesNotMatch(prompts[1],/首轮摘要独有内容/);
  assert.equal(posts.length,2);
 });
+
+test('novel system instruction ignores global tavern persona and internal action contexts',()=>{
+ const prompt=makeSystemInstruction('全局酒馆人设','novel-system',[],'私有知识','私有身份',{novelPublic:{published:1,chapters:[{chapter:1,title:'公开篇章'}]},relationship:{secret:'私密关系'},imageGeneration:false});
+ assert.match(prompt,/系统终端/);assert.match(prompt,/公开篇章/);assert.match(prompt,/不能修改小说、投票、任务、奖励/);
+ for(const secret of ['全局酒馆人设','私有知识','私有身份','私密关系'])assert(!prompt.includes(secret));
+ assert.match(makeSystemInstruction('全局酒馆人设','chat'),/全局酒馆人设/);
+});
