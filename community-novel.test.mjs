@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards} from './community-novel.mjs';
+import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards} from './community-novel.mjs';
 import {canUseNovel,canParticipateNovel,handleNovelCommand,handleNovelBranchButton} from './community-novel-ui.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
 import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema} from './community-novel-forum.mjs';
@@ -948,4 +948,24 @@ test('editor distinguishes truncated output and can page and confirm a recovered
  assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
  await click(confirmation.components[0].components[0].custom_id);
  assert.equal((await readNovelChapter(db,G,'soyo',1)).body,JSON.parse(raw).body);
+});
+test('length-marked complete JSON has a manual recovery path, but partial or stale jobs cannot be approved',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');await createNovel(db,F,'soyo');
+ const {jobId}=await queueNovelChapter(db,G,'soyo');
+ const raw=JSON.stringify({...JSON.parse(make()),body:'甲'.repeat(9500)});
+ complete(sqlite,jobId,raw.slice(0,-1),'needs_revision');
+ assert.equal(await recoverCompleteNovelDraft(db,G,'soyo',jobId),false);
+ assert.equal((await readNovelDraft(db,G,'soyo')).status,'needs_revision');
+ complete(sqlite,jobId,raw,'needs_revision');
+ assert.equal(await recoverCompleteNovelDraft(db,F,'soyo',jobId),false);
+ const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G};
+ const i={guild_id:G,member:{user:{id:M}}},panel=await rawRenderNovelPanel(env,i,'draft','1');
+ const button=panel.components.flatMap(r=>r.components).find(c=>c.label==='恢复完整稿');assert.ok(button&&!button.disabled);
+ const denied=await rawHandleNovelPanelInteraction(env,{...i,type:3,member:{user:{id:T}},data:{custom_id:button.custom_id}});assert.equal((await readNovelDraft(db,G,'soyo')).status,'needs_revision');
+ await rawHandleNovelPanelInteraction(env,{...i,type:3,data:{custom_id:button.custom_id}});
+ assert.equal((await readNovelDraft(db,G,'soyo')).status,'draft');
+ assert.equal((await readNovelDraft(db,G,'soyo')).raw,raw);
+ assert.equal(await recoverCompleteNovelDraft(db,G,'soyo',jobId),false);
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+ await approveNovelChapter(db,G,'soyo',jobId,raw);assert.equal((await readNovelChapter(db,G,'soyo',1)).body.length,9500);
 });
