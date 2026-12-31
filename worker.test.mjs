@@ -8,7 +8,13 @@ import {prankPenaltyCommand,sendPrankPenalty} from './prank-penalty.mjs';
 import {NovelAIService,NOVELAI_OBJECT} from './novelai.mjs';
 import { readFile } from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
-import {createNovel,queueNovelChapter} from './community-novel.mjs';
+import {AsyncLocalStorage} from 'node:async_hooks';
+import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters} from './community-novel.mjs';
+import {runWritingJob} from './gemini-writing-jobs.mjs';
+import {runManualEditorTick,readManualEditorStatus} from './community-novel-manual-editor.mjs';
+import {handleNovelCommand} from './community-novel-ui.mjs';
+import {applyNpc,confirmNpc,withdrawNpc} from './community-novel-cast.mjs';
+import {readEditorialStatus} from './community-novel-editorial.mjs';
 import {TavernService} from './tavern-service.mjs';
 import {TavernSlots} from './tavern-slots.mjs';
 import {TavernAuction,AUCTION_TIERS} from './tavern-auction.mjs';
@@ -910,3 +916,176 @@ test('signed Discord full manual-editor flow proceeds via actual Worker cron and
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_daily_runs').get().n,0);
  assert.equal(calls.length,3);sqlite.close();
 });
+
+// Manual editor adversarial tests use the same signed Worker loader as the tests above.
+// No real network, environment credential, workspace path or generated fixture asset is used by these scenarios.
+// Reproduce alternate scheduling interleavings with JITTER_SEED=1..5 and
+// node --import=./test-static-assets.mjs --test --test-name-pattern='manual editor adversarial' worker.test.mjs
+{
+const U='123456789012345678',G='987654321098765432',C='234567890123456789',APP='345678901234567890',V='987654321123456789';
+const pick=(p,label)=>{const b=(p.components||[]).flatMap(r=>r.components).find(b=>b.label===label);assert.ok(b,label+' missing');return b;};
+const display=p=>[p?.content,...(p?.embeds||[]).flatMap(e=>[e.title,e.description,...(e.fields||[]).flatMap(f=>[f.name,f.value])])].filter(Boolean).join('\n');
+const plan=(chapter=1)=>JSON.stringify({arc:'服主失踪',chapters:[{chapter,goal:'建立服主身份',beats:['群友困惑','进入虚构系统任务'],hook:'奖励悬念'}]});
+const body='苏幽璃的虚构任务开始。'.repeat(220);
+const manuscript=(chapter=1,text=body)=>JSON.stringify({chapter,title:'失踪的服主',body:text,canon:{summary:'测试',world:[],cast:[],threads:[]},preview:'下一章',reward_events:[],branch_options:['选项一测试','选项二测试','选项三测试']});
+const checks={continuity:true,characters:true,consent:true,decisions:true,prose:true,canon:true,preview:true};
+const review=(kind='pass')=>JSON.stringify(kind==='risk'?{verdict:'human',checks:{...checks,consent:false},issues:[],risk_flags:['需要人工检查演绎权限']}:{verdict:'pass',checks,issues:[],risk_flags:[]});
+const response=(raw,finish_reason='stop')=>Response.json({choices:[{message:{content:raw},finish_reason}]});
+const gate=t=>{
+ let entered,release,timer;const at=new Promise(r=>entered=r),wait=new Promise(r=>release=r);
+ const bounded=Promise.race([at,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('model gate did not enter')),5000);timer.unref();})]);
+ t.after(()=>{release();clearTimeout(timer);});
+ return {entered,release,at:bounded,wait};
+};
+
+async function fixture(t){
+ const sql=new DatabaseSync(':memory:'),scope=new AsyncLocalStorage();let chain=Promise.resolve(),serial=0;
+ t.after(()=>{try{sql.close();}catch{}});
+ // Serialize independent D1 operations and preserve transactions, while permitting JS await interleavings
+ // across concurrent signed interactions and cron invocations.
+ const op=fn=>{if(scope.getStore())return Promise.resolve(fn());const p=chain.then(async()=>{if(((++serial*17+Number(process.env.JITTER_SEED||0)*13)%7)<3)await new Promise(r=>setImmediate(r));return fn()});chain=p.catch(()=>{});return p;};
+ const db={prepare(q){let a=[];return {bind(...x){a=x;return this;},first(){return op(()=>sql.prepare(q).get(...a)||null)},all(){return op(()=>({results:sql.prepare(q).all(...a)}))},run(){return op(()=>({meta:{changes:Number(sql.prepare(q).run(...a).changes)}}))}}},batch(stmts){return op(()=>scope.run(true,async()=>{sql.exec('BEGIN');try{const result=[];for(const stmt of stmts)result.push(await stmt.run());sql.exec('COMMIT');return result;}catch(e){sql.exec('ROLLBACK');throw e}}))}};
+ await createNovel(db,G,'soyo');const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const env={CHAT_DB:db,DISCORD_APPLICATION_ID:APP,DISCORD_PUBLIC_KEY:Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('hex'),COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,DEVELOPER_DISCORD_USER_ID:U,COMMUNITY_NOVEL_DAILY_ENABLED:'0',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'0',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'1',COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED:'1',COMMUNITY_NOVEL_AUTO_REVISE_ENABLED:'1',COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',GEMINI_WRITER_API_KEY:'fixture-key',GEMINI_WRITER_BASE_URL:'https://fixture-model.test',GEMINI_WRITER_MODEL:'writer',GEMINI_NOVEL_PLAN_MODEL:'planner',GEMINI_NOVEL_REVIEW_MODEL:'reviewer',TABLES:{idFromName:s=>s,get:()=>({fetch:async()=>Response.json({})})}};
+ let seq=0,handler=async(req)=>response(req.model==='planner'?plan():req.model==='writer'?manuscript():review());
+ const patches=new Map(),calls=[],forbidden=[];
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  const u=String(url);
+  if(u.startsWith('https://discord.com/api/v10/webhooks/')){assert.equal(o.method,'PATCH');const payload=JSON.parse(o.body),token=u.match(/webhooks\/[^/]+\/([^/]+)/)?.[1];const ids=(payload.components||[]).flatMap(r=>r.components.map(c=>c.custom_id).filter(Boolean));assert.equal(ids.length,new Set(ids).size,'Discord duplicate control ID');assert.ok((payload.content||'').length<=2000);patches.set(token,payload);return Response.json({});}
+  if(u==='https://fixture-model.test/v1/chat/completions'){const request=JSON.parse(o.body),brief=JSON.parse(request.messages.at(-1).content);calls.push({request,brief});return handler(request,brief,calls.length);}
+  forbidden.push([u,o.method]);throw Error('forbidden endpoint '+u);
+ });
+ const cid=(action,arg='0')=>'novel-panel:'+U+':'+action+':'+arg;
+ async function click(id,user=U){
+  const token='fixture-'+(++seq),i={id:String(seq),application_id:APP,channel_id:C,guild_id:G,token,member:{user:{id:user}},type:3,data:{custom_id:id},message:{flags:64}};
+  const ts=String(Math.floor(Date.now()/1000)),raw=JSON.stringify(i),sig=Buffer.from(await crypto.subtle.sign('Ed25519',keys.privateKey,new TextEncoder().encode(ts+raw))).toString('hex'),pending=[];
+  const res=await worker.fetch(new Request('https://fixture.test/interactions',{method:'POST',body:raw,headers:{'X-Signature-Ed25519':sig,'X-Signature-Timestamp':ts}}),env,{waitUntil(p){pending.push(p)}});
+  assert.equal(res.status,200);const ack=await res.json();assert.ok([4,5,6].includes(ack.type));await Promise.all(pending);return patches.get(token)||ack.data;
+ }
+ async function cron(){const pending=[];await worker.scheduled({},env,{waitUntil(p){pending.push(p)}});await Promise.all(pending);}
+ async function active(){return readNovelDraft(db,G,'soyo')}
+ async function state(){return readManualEditorStatus(env,G)}
+ async function until(fn,max=25){for(let k=0;k<max;k++){if(await fn())return k;await cron()}throw Error('state never reached')}
+ async function open(){return pick(await click(cid('manual_editor')),'确认').custom_id}
+ async function start(){return click(await open())}
+ const count=()=>sql.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n;
+ const chapters=()=>listNovelChapters(db,G,'soyo');
+ async function slashApprove(job){return handleNovelCommand(env,{type:2,guild_id:G,channel_id:C,member:{user:{id:U}},data:{options:[{name:'小说',options:[{name:'通过',options:[{name:'任务',value:job}]}]}]}})}
+ return {sql,db,env,click,cron,active,state,until,cid,open,start,count,chapters,slashApprove,calls,forbidden,setHandler:h=>handler=h};
+}
+
+test('manual editor adversarial round A: simultaneous old confirmations and cron; gated plan, long writer, gated reviewer, exact manual approval',{timeout:20000},async t=>{
+ const f=await fixture(t);const confirm=await f.open();assert.equal(f.count(),0);
+ await Promise.all([f.click(confirm),f.click(confirm),f.click(confirm)]);assert.equal(f.count(),2);assert.equal(f.calls.length,0);
+ const j=await f.active();assert.equal(j.status,'planning');
+ const pGate=gate(t),rGate=gate(t);const long='相。'.repeat(9950)+'苏幽璃的选择。';assert.ok(long.length>19800&&long.length<=20000);
+ f.setHandler(async(req)=>{if(req.model==='planner'){pGate.entered();await pGate.wait;return response(plan());}if(req.model==='writer')return response(manuscript(1,long));rGate.entered();await rGate.wait;return response(review());});
+ const request=f.cron();await pGate.at;
+ await Promise.all([f.cron(),f.cron(),f.click(confirm),f.click(f.cid('draft',1))]);
+ assert.equal(f.calls.length,1);assert.equal((await f.active()).status,'planning');assert.equal(f.count(),2);assert.equal(await rejectNovelDraft(f.db,G,'soyo',j.jobId),false);
+ pGate.release();await request;
+ await f.until(async()=>((await f.state()).writerStatus==='draft'));assert.equal(f.calls.filter(x=>x.request.model==='writer').length,1);
+ const writing=await f.active();assert.equal(writing.raw,manuscript(1,long));assert.match((await f.slashApprove(j.jobId)).data.content,/尚未结束/);
+ // The reviewer sends full text, never just first page. Start several cron invocations while the request is held.
+ await f.until(async()=>(await f.state()).reviewStatus==='queued');const reviewReq=f.cron();await rGate.at;await Promise.all([f.cron(),f.cron(),f.click(f.cid('manual_status')),f.click(f.cid('draft',2))]);
+ assert.equal(f.calls.filter(x=>x.request.model==='reviewer').length,1);assert.equal(f.calls.find(x=>x.request.model==='reviewer').brief.candidate.body,long);
+ const page=await f.click(f.cid('draft',1));assert.ok(pick(page,'批准当前稿件').disabled);
+ rGate.release();await reviewReq;await f.until(async()=>(await f.state()).phase==='human');
+ assert.equal((await f.chapters()).length,0);assert.equal(f.calls.length,3);assert.equal(f.forbidden.length,0);
+ const a=pick(await f.click(f.cid('draft',1)),'批准当前稿件');const yes=pick(await f.click(a.custom_id),'确认');
+ await Promise.all([f.click(yes.custom_id),f.click(yes.custom_id),f.cron()]);
+ assert.equal((await f.chapters()).length,1);assert.equal(f.sql.prepare('SELECT body FROM community_novel_chapters').get().body,long);assert.equal(await f.active(),null);assert.equal(f.calls.length,3);assert.equal(f.forbidden.length,0);
+ f.sql.close();
+});
+
+test('manual editor adversarial round B: upstream 503 vs unknown plan, no retries, exact signed rejection and stale confirmation cannot create next task',{timeout:20000},async t=>{
+ const f=await fixture(t);let requestMode='503';f.setHandler(async()=>{if(requestMode==='unknown')throw Error('simulated network uncertainty');return new Response('unavailable',{status:503});});
+ for(const mode of ['503','unknown']){
+  requestMode=mode;const prior=f.count(),calls=f.calls.length,confirm=await f.open();
+  await f.click(confirm);await Promise.all([f.cron(),f.cron(),f.cron()]);
+  await f.until(async()=>(await f.state()).phase==='failed');
+  const job=await f.active(),expected=mode==='503'?'blocked':'unknown';assert.equal(job.status,expected);assert.match(job.error,mode==='503'?/http_503/:/unknown/);
+  await Promise.all([f.cron(),f.cron(),f.click(confirm)]);assert.equal(f.calls.length,calls+1);assert.equal(f.count(),prior+2);
+  const old=pick(await f.click(f.cid('draft',1)),'退回失败任务'),yes=pick(await f.click(old.custom_id),'确认');await f.click(yes.custom_id);
+  assert.equal(await f.active(),null);await f.click(confirm);await f.click(yes.custom_id);assert.equal(f.count(),prior+2);assert.equal(f.calls.length,calls+1);
+ }
+ assert.equal(f.forbidden.length,0);f.sql.close();
+});
+
+test('manual editor adversarial round C: review request in flight, reject exact old source and start new workflow, stale response cannot affect new manuscript',{timeout:20000},async t=>{
+ const f=await fixture(t);let oldReviewGate=gate(t),oldReviewStarted=false;
+ f.setHandler(async req=>{if(req.model==='planner')return response(plan());if(req.model==='writer')return response(manuscript());if(!oldReviewStarted){oldReviewStarted=true;oldReviewGate.entered();await oldReviewGate.wait;return response(review('risk'));}return new Response('',{status:503});});
+ await f.start();await f.until(async()=>!!(await f.state()).reviewStatus);
+ const source=(await f.active()).jobId;const inflight=f.cron();await oldReviewGate.at;
+ const reviewState=await readEditorialStatus(f.db,G,'soyo',source);assert.equal(reviewState.status,'requesting');
+ const pending=await f.click(f.cid('draft',1));assert.ok(pick(pending,'批准当前稿件').disabled);
+ const oldReject=pick(await f.click(pick(pending,'退回').custom_id),'确认');await f.click(oldReject.custom_id);assert.equal(await f.active(),null);
+ await f.start();const next=(await f.active()).jobId;assert.notEqual(next,source);assert.equal((await f.active()).status,'planning');
+ oldReviewGate.release();await inflight;
+ assert.equal((await readEditorialStatus(f.db,G,'soyo',source)).report.verdict,'human');assert.equal((await f.active()).jobId,next);
+ await f.until(async()=>(await f.state()).phase==='human');
+ assert.match((await f.state()).reason,/http_503/);assert.equal((await f.active()).raw,manuscript());assert.equal((await f.chapters()).length,0);
+ const blocked=await f.slashApprove(next);assert.match(blocked.data.content,/必须从「审稿」按钮/);
+ const draft=await f.click(f.cid('draft',1)),approve=pick(draft,'批准当前稿件');
+ const warning=await f.click(approve.custom_id),override=pick(warning,'确认');assert.match(display(warning),/人工决定/);
+ assert.equal(override.custom_id.includes(':approve_override_yes:'),true);
+ await f.click(approve.custom_id.replace(':approve:',':approve_yes:'));assert.equal((await f.chapters()).length,0);
+ // Reject this draft, proving the warned confirmation cannot transfer to another task.
+ const nextReject=pick(await f.click(pick(draft,'退回').custom_id),'确认');await f.click(nextReject.custom_id);assert.equal(await f.active(),null);
+ await f.start();const third=(await f.active()).jobId;assert.notEqual(third,next);
+ await f.click(override.custom_id);await f.click(oldReject.custom_id);assert.equal((await f.active()).jobId,third);assert.equal((await f.chapters()).length,0);
+ assert.equal(f.forbidden.length,0);f.sql.close();
+});
+
+test('manual editor adversarial round D: legacy completed manuscript and active daily batch do not get adopted; ordinary approval still works',{timeout:20000},async t=>{
+ const f=await fixture(t);const old=await f.open();
+ const j=await queueNovelChapter(f.db,G,'soyo');f.sql.prepare("UPDATE ai_writing_jobs SET status='draft',draft=? WHERE id=?").run(manuscript(),j.jobId);
+ await f.click(old);await f.click(f.cid('manual_editor'));await f.cron();assert.equal((await f.active()).jobId,j.jobId);assert.equal((await f.active()).raw,manuscript());assert.equal(f.calls.length,0);
+ const main=await f.click(f.cid('draft',1)),ok=pick(await f.click(pick(main,'批准当前稿件').custom_id),'确认');await f.click(ok.custom_id);
+ assert.equal((await f.chapters()).length,1);const newer=await f.open();
+ f.sql.prepare("INSERT INTO community_novel_daily_runs(guild_id,novel_id,day,start_chapter,target_chapter,publish_at,created_at,status) VALUES(?,?,?,?,?,?,?,'active')").run(G,'soyo','2027-01-01',1,3,Date.now(),Date.now());
+ const rejected=await f.click(newer);assert.match(display(rejected),/状态|已有任务|批次/);assert.equal(await f.active(),null);assert.equal(f.count(),1);
+ assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM community_novel_manual_edits').get().n,0);assert.equal(f.calls.length,0);assert.equal(f.forbidden.length,0);f.sql.close();
+});
+
+test('manual editor adversarial round E: confirmed NPC revoked during plan request and during writer request, never approve old authorization',{timeout:20000},async t=>{
+ const f=await fixture(t);
+ let card=await applyNpc(f.db,G,'soyo',V,{alias:'授权群友',personality:'谨慎',voice:'直率',role:'协作者'});await confirmNpc(f.db,G,'soyo',V,card.revision);
+ const p=gate(t);f.setHandler(async req=>{assert.equal(req.model,'planner');p.entered();await p.wait;return response(plan());});
+ await f.start();const pending=f.cron();await p.at;await withdrawNpc(f.db,G,'soyo',V);
+ await Promise.all([f.cron(),f.cron()]);p.release();await pending;await f.until(async()=>(await f.state()).phase==='failed');
+ assert.match((await f.active()).error,/novel_cast_changed/);assert.equal(f.calls.length,1);
+ const old=(await f.active()).jobId;await rejectNovelDraft(f.db,G,'soyo',old);
+ card=await applyNpc(f.db,G,'soyo',V,{alias:'授权群友',personality:'谨慎',voice:'直率',role:'协作者'});await confirmNpc(f.db,G,'soyo',V,card.revision);
+ const w=gate(t);f.setHandler(async req=>{if(req.model==='planner')return response(plan());assert.equal(req.model,'writer');w.entered();await w.wait;return response(manuscript());});
+ await f.start();await runWritingJob(f.env);await runManualEditorTick(f.env);assert.equal((await f.active()).status,'queued');const request=f.cron();await w.at;await withdrawNpc(f.db,G,'soyo',V);w.release();await request;await f.until(async()=>(await f.state()).phase==='human');
+ const j=await f.active();assert.equal((await f.state()).reason,'novel_cast_changed');assert.equal(j.status,'draft');assert.ok(pick(await f.click(f.cid('draft',1)),'批准当前稿件').disabled);
+ await assert.rejects(approveNovelChapter(f.db,G,'soyo',j.jobId,j.raw,{manualOverrideReason:'novel_cast_changed'}),/novel_cast_changed/);assert.equal((await f.chapters()).length,0);assert.equal(f.calls.length,3);assert.equal(f.forbidden.length,0);f.sql.close();
+});
+
+for(const role of ['writer','reviewer'])for(const mode of ['503','unknown']){
+ test('manual editor adversarial round F: '+role+' '+mode+' terminal outcome, concurrent cron no repeated requests and explicit human decision',{timeout:20000},async t=>{
+  const f=await fixture(t);f.setHandler(async req=>{
+   if(req.model===role){if(mode==='unknown')throw Error('simulated unknown network result');return new Response('unavailable',{status:503});}
+   return response(req.model==='planner'?plan():req.model==='writer'?manuscript():review());
+  });
+  const confirm=await f.open();await f.click(confirm);
+  await f.until(async()=>role==='writer'?['blocked','unknown'].includes((await f.active()).status):(await f.state()).phase==='human');
+  await Promise.all([f.cron(),f.cron(),f.cron(),f.click(confirm)]);
+  assert.equal(f.calls.filter(c=>c.request.model===role).length,1);const j=await f.active();
+  if(role==='writer'){
+   assert.equal(j.status,mode==='503'?'blocked':'unknown');assert.match(j.error,mode==='503'?/http_503/:/unknown/);assert.equal(j.raw,'');
+   const reject=pick(await f.click(f.cid('draft',1)),'退回失败任务');await f.click(pick(await f.click(reject.custom_id),'确认').custom_id);assert.equal(await f.active(),null);assert.equal((await f.chapters()).length,0);
+  }else{
+   assert.equal(j.status,'draft');assert.equal(j.raw,manuscript());assert.match((await f.state()).reason,mode==='503'?/http_503/:/unknown/);
+   assert.equal((await f.chapters()).length,0);
+   assert.match((await f.slashApprove(j.jobId)).data.content,/必须从「审稿」按钮/);
+   const p=await f.click(f.cid('draft',1)),approve=pick(p,'批准当前稿件');await f.click(approve.custom_id.replace(':approve:',':approve_yes:'));assert.equal((await f.chapters()).length,0);
+   const warning=await f.click(approve.custom_id);assert.match(display(warning),/人工决定/);
+   await f.click(pick(warning,'确认').custom_id);assert.equal((await f.chapters()).length,1);assert.equal(await f.active(),null);
+  }
+  await f.click(confirm);await f.cron();assert.equal(f.calls.filter(c=>c.request.model===role).length,1);assert.equal(f.forbidden.length,0);f.sql.close();
+ });
+}
+
+}
