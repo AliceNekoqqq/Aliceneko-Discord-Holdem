@@ -13,7 +13,7 @@
 API 接收已通过 Discord 签名校验的 interaction；直接复用 canUseNovel / canParticipateNovel 检查指定服务器、论坛与管理员或普通参与权限。不得从任意外部参数拼造此对象；当前作用域只允许配置的 guild + forum + soyo 小说。无 Discord 发帖请求，无 AI 或外部接口，无新 Cloudflare 配置。
 
 1. 运行 `previewReaderArchive(env, interaction, {kind:'highlight',selections:[{chapterNo:1,quote:'从第 1 章已公开正文选取的逐字原句'}]})`，或 `kind:'recap'`，selections 逐章连续提供。仅当前编辑可调用；从已审核和 publication.status=published 的章节校验字面一致性及原帖标识后保存私密预览。返回 id、起止章、已选摘录及 state；同一编辑与完全相同的素材重复提交为同一 id。它不把内容公开。当前预览初始化独立的新表和索引；不改现有表。
-2. 编辑确认已审阅所有预览页（明确告诉用户是摘录而不是自动总结）后，运行 `approveReaderArchive(env,interaction,id)`。只允许原预览创建者在当前合法编辑权限内确认，绑定精确 id，不信任下一次传入的文本、章节或身份。重复成功确认不会多建记录。章节/原帖发生变化、未公开、内容无证据时返回 false，不公开。
+2. 编辑使用 `readReaderArchivePreview(env,interaction,id,{offset:0,limit:3})` 私密逐页查看同一预览（原创建者权限与所有证据重新核验，失效/他人预览返回 null），确认已审阅所有预览页（明确告诉用户是摘录而不是自动总结）后，运行 `approveReaderArchive(env,interaction,id)`。只允许原预览创建者在当前合法编辑权限内确认，绑定精确 id，不信任下一次传入的文本、章节或身份。重复成功确认不会多建记录。章节/原帖发生变化、未公开、内容无证据时返回 false，不公开。
 3. `listReaderArchive(env,interaction,{kind:'highlight',offset:0,limit:8})` / `kind:'recap'`：只读分页目录，limit 1–10，默认同时展示两种。
 4. `readReaderArchive(env,interaction,id,{offset:0,limit:3})`：同一 SQL 快照重新核对内容和来源后返回公开摘录页，limit 1–3；失效或未批准条目返回 null。对外只包含章节号、章节原标题、摘录、原帖 threadId 等公开元数据，不包含 jobId、creatorId 或 messageId。目录与详情均为 SELECT-only，尚未创建归档表时返回空目录/空详情，不触发迁移。
 5. `hideReaderArchive(env,interaction,id)`：当前授权编辑可隐藏本作用域条目，包括来源已失效的记录；隐藏后该完全相同预览 id 不得重新启用（防止旧确认按钮复活）。要恢复展示需重新选择内容；后续可在 UI 新增显式编辑/重新确认流程。普通读者不可创建、批准、隐藏。
