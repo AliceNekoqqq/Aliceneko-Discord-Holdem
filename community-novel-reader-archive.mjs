@@ -8,11 +8,14 @@ const entryId=v=>typeof v==='string'&&/^a-[a-f0-9]{32}$/.test(v);
 const chapter=v=>Number.isSafeInteger(v)&&v>=1&&v<=100000;
 const plain=v=>typeof v==='string'&&!/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(v);
 const bounded=(v,min,max)=>plain(v)&&v.length>=min&&v.length<=max&&v.trim().length>=min;
-const table='community_novel_reader_archive';
+const table='community_novel_reader_archive',proofs='community_novel_archive_source_proofs';
 const schema='CREATE TABLE IF NOT EXISTS '+table+'(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,forum_id TEXT NOT NULL,archive_id TEXT NOT NULL,creator_id TEXT NOT NULL,kind TEXT NOT NULL,start_chapter INTEGER NOT NULL,end_chapter INTEGER NOT NULL,refs_json TEXT NOT NULL,state TEXT NOT NULL,created_at INTEGER NOT NULL,approved_at INTEGER,PRIMARY KEY(guild_id,novel_id,forum_id,archive_id))';
 const index='CREATE INDEX IF NOT EXISTS community_novel_archive_public ON '+table+'(guild_id,novel_id,forum_id,state,end_chapter,archive_id)';
+// One exact already-public body per source version, reused across excerpts and recaps.
+// This private proof table is never selected by a reader API.
+const proofSchema='CREATE TABLE IF NOT EXISTS '+proofs+'(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,forum_id TEXT NOT NULL,proof_id TEXT NOT NULL,body_snapshot TEXT NOT NULL,PRIMARY KEY(guild_id,novel_id,forum_id,proof_id))';
 const scopeWhere="a.guild_id=? AND a.novel_id=? AND a.forum_id=?";
-const missingArchive=e=>/no such table:\s*(?:main\.)?community_novel_reader_archive\b/i.test(String(e?.message||''));
+const missingArchive=e=>/no such table:\s*(?:main\.)?(?:community_novel_reader_archive|community_novel_archive_source_proofs)\b/i.test(String(e?.message||''));
 const safePage=(offset,limit,max)=>{if(!Number.isSafeInteger(offset)||offset<0||offset>100000||!Number.isSafeInteger(limit)||limit<1||limit>max)throw Error('invalid_archive_page');};
 function scope(env,i,editorOnly=false){
  if(!env.CHAT_DB||!i||!snow(env.COMMUNITY_NOVEL_TEST_GUILD_ID)||!snow(env.COMMUNITY_NOVEL_FORUM_ID)||
@@ -29,10 +32,11 @@ const validSources="json_valid(a.refs_json) AND json_array_length(a.refs_json)=a
  " WHERE c.guild_id=a.guild_id AND c.novel_id=a.novel_id AND c.chapter_no=a.start_chapter+CAST(e.key AS INTEGER)"+
  " AND c.chapter_no=json_extract(e.value,'$.chapterNo') AND c.job_id=json_extract(e.value,'$.jobId') AND c.title=json_extract(e.value,'$.title')"+
  " AND length(c.body)=json_extract(e.value,'$.bodyLength') AND instr(c.body,json_extract(e.value,'$.quote'))>0"+
+ " AND EXISTS(SELECT 1 FROM "+proofs+" s WHERE s.guild_id=a.guild_id AND s.novel_id=a.novel_id AND s.forum_id=a.forum_id AND s.proof_id=json_extract(e.value,'$.proofId') AND s.body_snapshot=c.body COLLATE BINARY)"+
  " AND p.forum_id=a.forum_id AND p.status='published' AND p.thread_id=json_extract(e.value,'$.threadId')"+
  " AND p.message_id=json_extract(e.value,'$.messageId') AND p.updated_at=json_extract(e.value,'$.publicationVersion')))";
 async function sourceRows(db,args,list){
- return (await db.prepare("SELECT c.chapter_no,c.job_id,c.title,length(c.body) AS body_length,p.thread_id,p.message_id,p.updated_at FROM json_each(?) e JOIN community_novel_chapters c ON c.chapter_no=json_extract(e.value,'$.chapterNo') JOIN community_novel_publications p ON p.guild_id=c.guild_id AND p.novel_id=c.novel_id AND p.chapter_no=c.chapter_no WHERE c.guild_id=? AND c.novel_id=? AND p.forum_id=? AND p.status='published' AND instr(c.body,json_extract(e.value,'$.quote'))>0 ORDER BY c.chapter_no").bind(JSON.stringify(list),...args).all()).results;
+ return (await db.prepare("SELECT c.chapter_no,c.job_id,c.title,c.body,length(c.body) AS body_length,p.thread_id,p.message_id,p.updated_at FROM json_each(?) e JOIN community_novel_chapters c ON c.chapter_no=json_extract(e.value,'$.chapterNo') JOIN community_novel_publications p ON p.guild_id=c.guild_id AND p.novel_id=c.novel_id AND p.chapter_no=c.chapter_no WHERE c.guild_id=? AND c.novel_id=? AND p.forum_id=? AND p.status='published' AND instr(c.body,json_extract(e.value,'$.quote'))>0 ORDER BY c.chapter_no").bind(JSON.stringify(list),...args).all()).results;
 }
 async function digest(v){
  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
@@ -54,27 +58,38 @@ function summary(row){
 }
 function listSummary(row){return {...summary(row),sampleTitle:row.sample_title,sampleQuote:Array.from(row.sample_quote||'').slice(0,28).join('')};}
 function displayRef(r){return {chapterNo:r.chapterNo,title:r.title,quote:r.quote,threadId:r.threadId};}
-async function init(db){await db.prepare(schema).run();await db.prepare(index).run();}
+async function init(db){await db.batch([schema,index,proofSchema].map(s=>db.prepare(s)));}
 // Called only after an authorized editor intentionally selects verbatim excerpts.
 // Preview is not public; explicit approval of the exact preview id is required.
 export async function previewReaderArchive(env,i,input){
  const {db,args,owner}=scope(env,i,true),{kind,list,start,end}=parseSelection(input);
  const rows=await sourceRows(db,args,list);
  if(rows.length!==list.length)throw Error('archive_sources_not_public');
- const refs=rows.map((r,j)=>{
+ const refs=await Promise.all(rows.map(async(r,j)=>{
   const s=list[j];
   if(Number(r.chapter_no)!==s.chapterNo||typeof r.job_id!=='string'||!r.job_id||
-     !bounded(r.title,1,160)||!Number.isSafeInteger(r.body_length)||r.body_length<1||
+     !bounded(r.title,1,160)||!Number.isSafeInteger(r.body_length)||r.body_length<1||typeof r.body!=='string'||r.body.length>20000||
      !snow(r.thread_id)||!snow(r.message_id)||!Number.isSafeInteger(r.updated_at))throw Error('archive_source_invalid');
-  return {chapterNo:s.chapterNo,jobId:r.job_id,title:r.title,bodyLength:r.body_length,
+  const proofId=await digest(JSON.stringify([r.job_id,r.body]));
+  return {chapterNo:s.chapterNo,jobId:r.job_id,title:r.title,bodyLength:r.body_length,proofId,
     quote:s.quote,threadId:r.thread_id,messageId:r.message_id,publicationVersion:r.updated_at};
- });
+ }));
  const refsJson=JSON.stringify(refs),id=await digest(JSON.stringify([args,owner,kind,refs]));
  await init(db);
- // Stage, rather than publish, exact selected/existing chapter evidence. Concurrent source changes
- // may invalidate the preview; approval and every public read independently recheck the snapshot.
- await db.prepare("INSERT INTO "+table+"(guild_id,novel_id,forum_id,archive_id,creator_id,kind,start_chapter,end_chapter,refs_json,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,'preview',?) ON CONFLICT(guild_id,novel_id,forum_id,archive_id) DO NOTHING").bind(...args,id,owner,kind,start,end,refsJson,Date.now()).run();
- const row=await db.prepare("SELECT archive_id,kind,start_chapter,end_chapter,refs_json,state,approved_at FROM "+table+" a WHERE "+scopeWhere+" AND a.archive_id=? AND a.creator_id=?").bind(...args,id,owner).first();
+ // Stage exact sources and a private preview atomically. Store each already-public body
+ // only once per source fingerprint; never send it to the UI or a model. SQL compares
+ // the full proof on every approval/read, catching same-length edits outside the quote.
+ const saveProof=refs.map((ref,j)=>db.prepare("INSERT INTO "+proofs+"(guild_id,novel_id,forum_id,proof_id,body_snapshot)"+
+  " SELECT ?,?,?,?,c.body FROM community_novel_chapters c JOIN community_novel_publications p ON p.guild_id=c.guild_id AND p.novel_id=c.novel_id AND p.chapter_no=c.chapter_no"+
+  " WHERE c.guild_id=? AND c.novel_id=? AND p.forum_id=? AND c.chapter_no=? AND c.job_id=? AND c.title=? AND c.body=? COLLATE BINARY"+
+  " AND p.status='published' AND p.thread_id=? AND p.message_id=? AND p.updated_at=? ON CONFLICT(guild_id,novel_id,forum_id,proof_id) DO NOTHING")
+  .bind(...args,ref.proofId,...args,ref.chapterNo,ref.jobId,ref.title,rows[j].body,ref.threadId,ref.messageId,ref.publicationVersion));
+ const stage=db.prepare("INSERT INTO "+table+"(guild_id,novel_id,forum_id,archive_id,creator_id,kind,start_chapter,end_chapter,refs_json,state,created_at)"+
+  " SELECT a.guild_id,a.novel_id,a.forum_id,a.archive_id,a.creator_id,a.kind,a.start_chapter,a.end_chapter,a.refs_json,'preview',a.created_at"+
+  " FROM (SELECT ? AS guild_id,? AS novel_id,? AS forum_id,? AS archive_id,? AS creator_id,? AS kind,? AS start_chapter,? AS end_chapter,? AS refs_json,? AS created_at) a"+
+  " WHERE "+validSources+" ON CONFLICT(guild_id,novel_id,forum_id,archive_id) DO NOTHING").bind(...args,id,owner,kind,start,end,refsJson,Date.now());
+ await db.batch([...saveProof,stage]);
+ const row=await db.prepare("SELECT archive_id,kind,start_chapter,end_chapter,refs_json,state,approved_at FROM "+table+" a WHERE "+scopeWhere+" AND a.archive_id=? AND a.creator_id=? AND "+validSources).bind(...args,id,owner).first();
  if(!row||row.refs_json!==refsJson||row.state==='hidden')throw Error('archive_preview_unavailable');
  return {...summary(row),state:row.state,refs:refs.map(displayRef)};
 }
