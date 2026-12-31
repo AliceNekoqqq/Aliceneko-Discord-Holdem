@@ -31,7 +31,7 @@ function safeFacts(ids){
  for(const id of ids){const f=byId.get(id);if(!f||selected.has(id)||categories.has(f.category))throw Error('invalid_novel_memory_selection');selected.add(id);categories.add(f.category);}
  return [...selected].sort();
 }
-function showFacts(ids){return safeFacts(ids).map(id=>{const f=byId.get(id);return {id,text:(f.polarity==='like'?'喜欢':'不喜欢')+f.label};});}
+export function showNpcMemoryFacts(ids){return safeFacts(ids).map(id=>{const f=byId.get(id);return {id,text:(f.polarity==='like'?'喜欢':'不喜欢')+f.label};});}
 export function npcMemoryChoices(){return [...byId.values()].map(({id,label,polarity})=>({id,text:(polarity==='like'?'喜欢':'不喜欢')+label}));}
 async function activeCard(db,g,n,u,revision){
  const c=await db.prepare("SELECT alias,revision FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=? AND status='active' AND revision=?").bind(g,n,u,revision).first();
@@ -42,7 +42,7 @@ const memberMemoryAllowed=a=>`NOT EXISTS(SELECT 1 FROM ai_member_settings m WHER
 const refs=a=>`CASE WHEN json_valid(${a}.source_refs) THEN ${a}.source_refs ELSE '[]' END`;
 // Each imported item remains dependent on the exact self-authored source and its revision;
 // deleting/changing it or disabling ordinary personal memory invalidates the grant.
-const validSource=a=>`(${a}.source='self_selected' OR (${a}.source='personal_memory' AND ${memberMemoryAllowed(a)}
+const validSource=(a,selfOnly=false)=>selfOnly?`${a}.source='self_selected'`:`(${a}.source='self_selected' OR (${a}.source='personal_memory' AND ${memberMemoryAllowed(a)}
  AND json_array_length(${refs(a)})>0
  AND NOT EXISTS(SELECT 1 FROM json_each(${refs(a)}) r WHERE NOT EXISTS(
  SELECT 1 FROM ai_long_memory m WHERE m.guild_id=${a}.guild_id AND m.user_id=${a}.user_id
@@ -67,13 +67,14 @@ async function eligiblePersonalInterests(db,g,u){
 export async function ownNpcMemorySuggestions(db,i,n,cardRevision){
  const {g,u}=self(i,n);opaque(cardRevision);await activeCard(db,g,n,u,cardRevision);
  const eligible=await eligiblePersonalInterests(db,g,u);
- return [...eligible.keys()].map(id=>showFacts([id])[0]);
+ return [...eligible.keys()].map(id=>showNpcMemoryFacts([id])[0]);
 }
-export async function previewNpcMemory(db,i,n,{source='personal_memory',selectedIds,cardRevision}={}){
+export async function previewNpcMemory(db,i,n,{source='personal_memory',selectedIds,cardRevision}={},selfOnly=false){
  const {g,u}=self(i,n);opaque(cardRevision);await initNpcMemorySchema(db);
  const card=await activeCard(db,g,n,u,cardRevision);
  let facts,sourceRefs=[];
  if(source==='personal_memory'){
+  if(selfOnly)throw Error('invalid_novel_memory_source');
   const eligible=await eligiblePersonalInterests(db,g,u);
   if(!eligible.size)throw Error('no_eligible_novel_memory');
   facts=safeFacts(selectedIds); // Never auto-select suggestions from legacy memory.
@@ -86,7 +87,7 @@ export async function previewNpcMemory(db,i,n,{source='personal_memory',selected
  SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=? AND status='active' AND revision=?)
  ON CONFLICT(guild_id,novel_id,user_id) DO UPDATE SET preview_id=excluded.preview_id,card_revision=excluded.card_revision,source=excluded.source,facts=excluded.facts,source_refs=excluded.source_refs,expires_at=excluded.expires_at`).bind(g,n,u,previewId,cardRevision,source,JSON.stringify(facts),JSON.stringify(sourceRefs),expiresAt,g,n,u,cardRevision).run();
  if(result.meta?.changes!==1)throw Error('novel_memory_card_changed');
- return {previewId,cardRevision,alias:card.alias,source,facts:showFacts(facts),expiresAt};
+ return {previewId,cardRevision,alias:card.alias,source,facts:showNpcMemoryFacts(facts),expiresAt};
 }
 function bump(db,g,n,where,args){
  return db.prepare(`INSERT INTO community_novel_cast_versions(guild_id,novel_id,version) SELECT ?,?,1 WHERE ${where}
@@ -96,12 +97,12 @@ function invalidate(db,g,n,where,args){
  return db.prepare(`UPDATE ai_writing_jobs SET status='blocked',brief='{}',draft='',error='novel_cast_changed',updated_at=? WHERE status='queued' AND id IN(SELECT job_id FROM community_novel_cast_jobs WHERE guild_id=? AND novel_id=?) AND ${where}`).bind(Date.now(),g,n,...args);
 }
 const grantExists="EXISTS(SELECT 1 FROM community_novel_memory_imports WHERE guild_id=? AND novel_id=? AND user_id=? AND grant_id=?)";
-export async function ownNpcMemoryPreview(db,i,n,previewId){
+export async function ownNpcMemoryPreview(db,i,n,previewId,selfOnly=false){
  const {g,u}=self(i,n);opaque(previewId);await initNpcMemorySchema(db);
- const row=await db.prepare("SELECT p.preview_id,p.card_revision,p.source,p.facts,p.expires_at,c.alias FROM community_novel_memory_previews p JOIN community_novel_cast c ON c.guild_id=p.guild_id AND c.novel_id=p.novel_id AND c.user_id=p.user_id WHERE p.guild_id=? AND p.novel_id=? AND p.user_id=? AND p.preview_id=? AND p.expires_at>? AND "+validCard('p')+" AND "+validSource('p')).bind(g,n,u,previewId,Date.now()).first();
- return row?{previewId:row.preview_id,cardRevision:row.card_revision,source:row.source,alias:row.alias,facts:showFacts(JSON.parse(row.facts)),expiresAt:row.expires_at}:null;
+ const row=await db.prepare("SELECT p.preview_id,p.card_revision,p.source,p.facts,p.expires_at,c.alias FROM community_novel_memory_previews p JOIN community_novel_cast c ON c.guild_id=p.guild_id AND c.novel_id=p.novel_id AND c.user_id=p.user_id WHERE p.guild_id=? AND p.novel_id=? AND p.user_id=? AND p.preview_id=? AND p.expires_at>? AND "+validCard('p')+" AND "+validSource('p',selfOnly)).bind(g,n,u,previewId,Date.now()).first();
+ return row?{previewId:row.preview_id,cardRevision:row.card_revision,source:row.source,alias:row.alias,facts:showNpcMemoryFacts(JSON.parse(row.facts)),expiresAt:row.expires_at}:null;
 }
-export async function confirmNpcMemory(db,i,n,{previewId,cardRevision,accepted}={}){
+export async function confirmNpcMemory(db,i,n,{previewId,cardRevision,accepted}={},selfOnly=false){
  const {g,u}=self(i,n);opaque(previewId);opaque(cardRevision);if(accepted!==true)throw Error('novel_memory_confirmation_required');await initNpcMemorySchema(db);
  // No new data may be substituted at confirmation. Source, expiry and card checked inside transaction.
  const grantId=crypto.randomUUID(),now=Date.now(),args=[g,n,u,grantId];
@@ -109,7 +110,7 @@ export async function confirmNpcMemory(db,i,n,{previewId,cardRevision,accepted}=
  db.prepare(`INSERT INTO community_novel_memory_imports(guild_id,novel_id,user_id,grant_id,card_revision,source,facts,source_refs,approved_at)
  SELECT p.guild_id,p.novel_id,p.user_id,?,p.card_revision,p.source,p.facts,p.source_refs,?
  FROM community_novel_memory_previews p WHERE p.guild_id=? AND p.novel_id=? AND p.user_id=? AND p.preview_id=? AND p.card_revision=? AND p.expires_at>?
- AND ${validCard('p')} AND ${validSource('p')}
+ AND ${validCard('p')} AND ${validSource('p',selfOnly)}
  ON CONFLICT(guild_id,novel_id,user_id) DO UPDATE SET grant_id=excluded.grant_id,card_revision=excluded.card_revision,source=excluded.source,facts=excluded.facts,source_refs=excluded.source_refs,approved_at=excluded.approved_at`).bind(grantId,now,g,n,u,previewId,cardRevision,now),
  bump(db,g,n,grantExists,args),invalidate(db,g,n,grantExists,args),
  db.prepare("DELETE FROM community_novel_memory_previews WHERE guild_id=? AND novel_id=? AND user_id=? AND preview_id=? AND "+grantExists).bind(g,n,u,previewId,...args)
@@ -129,25 +130,25 @@ export async function revokeNpcMemory(db,i,n,grantId){
  ]);
  return r[3].meta?.changes===1;
 }
-const stale=`NOT (${validCard('i')} AND ${validSource('i')})`;
+const stale=selfOnly=>`NOT (${validCard('i')} AND ${validSource('i',selfOnly)})`;
 // Include these statements BEFORE any version-guarded atomic queue/claim/approve operation.
 // The caller must initialize the standard cast, ordinary memory & import schema beforehand.
-export function npcMemoryReconcileStatements(db,g,n){
- scope(g,n);const args=[g,n],where="EXISTS(SELECT 1 FROM community_novel_memory_imports i WHERE i.guild_id=? AND i.novel_id=? AND "+stale+")";
+export function npcMemoryReconcileStatements(db,g,n,selfOnly=false){
+ scope(g,n);const args=[g,n],where="EXISTS(SELECT 1 FROM community_novel_memory_imports i WHERE i.guild_id=? AND i.novel_id=? AND "+stale(selfOnly)+")";
  return [bump(db,g,n,where,args),invalidate(db,g,n,where,args),
- db.prepare("DELETE FROM community_novel_memory_imports AS i WHERE i.guild_id=? AND i.novel_id=? AND "+stale).bind(g,n),
- db.prepare("DELETE FROM community_novel_memory_previews AS p WHERE p.guild_id=? AND p.novel_id=? AND (p.expires_at<=? OR NOT ("+validCard('p')+" AND "+validSource('p')+"))").bind(g,n,Date.now())];
+ db.prepare("DELETE FROM community_novel_memory_imports AS i WHERE i.guild_id=? AND i.novel_id=? AND "+stale(selfOnly)).bind(g,n),
+ db.prepare("DELETE FROM community_novel_memory_previews AS p WHERE p.guild_id=? AND p.novel_id=? AND (p.expires_at<=? OR NOT ("+validCard('p')+" AND "+validSource('p',selfOnly)+"))").bind(g,n,Date.now())];
 }
-export async function reconcileNpcMemory(db,g,n){await initNpcMemorySchema(db);const r=await db.batch(npcMemoryReconcileStatements(db,g,n));return Number(r[2].meta?.changes||0);}
-export async function ownNpcMemory(db,i,n){
- const {g,u}=self(i,n);await reconcileNpcMemory(db,g,n);
- const row=await db.prepare("SELECT i.grant_id,i.card_revision,i.source,i.facts,c.alias FROM community_novel_memory_imports i JOIN community_novel_cast c ON c.guild_id=i.guild_id AND c.novel_id=i.novel_id AND c.user_id=i.user_id WHERE i.guild_id=? AND i.novel_id=? AND i.user_id=? AND "+validCard('i')+" AND "+validSource('i')).bind(g,n,u).first();
- return row?{grantId:row.grant_id,cardRevision:row.card_revision,source:row.source,alias:row.alias,facts:showFacts(JSON.parse(row.facts))}:null;
+export async function reconcileNpcMemory(db,g,n,selfOnly=false){await initNpcMemorySchema(db);const r=await db.batch(npcMemoryReconcileStatements(db,g,n,selfOnly));return Number(r[2].meta?.changes||0);}
+export async function ownNpcMemory(db,i,n,selfOnly=false){
+ const {g,u}=self(i,n);await reconcileNpcMemory(db,g,n,selfOnly);
+ const row=await db.prepare("SELECT i.grant_id,i.card_revision,i.source,i.facts,c.alias FROM community_novel_memory_imports i JOIN community_novel_cast c ON c.guild_id=i.guild_id AND c.novel_id=i.novel_id AND c.user_id=i.user_id WHERE i.guild_id=? AND i.novel_id=? AND i.user_id=? AND "+validCard('i')+" AND "+validSource('i',selfOnly)).bind(g,n,u).first();
+ return row?{grantId:row.grant_id,cardRevision:row.card_revision,source:row.source,alias:row.alias,facts:showNpcMemoryFacts(JSON.parse(row.facts))}:null;
 }
 // Writer-facing projection: only currently active fictional aliases and expressly approved,
 // categorical hints. No Discord IDs, source keys, biographies or raw text.
-export async function readNpcMemorySnapshot(db,g,n){
- scope(g,n);await reconcileNpcMemory(db,g,n);
- const rows=(await db.prepare(`SELECT ${currentVersion} AS version,c.alias,i.facts FROM (SELECT 1) x LEFT JOIN community_novel_memory_imports i ON i.guild_id=? AND i.novel_id=? AND ${validCard('i')} AND ${validSource('i')} LEFT JOIN community_novel_cast c ON c.guild_id=i.guild_id AND c.novel_id=i.novel_id AND c.user_id=i.user_id ORDER BY c.alias`).bind(g,n,g,n).all()).results||[];
- return {version:Number(rows[0]?.version||0),profiles:rows.filter(r=>r.alias!=null).map(r=>({alias:r.alias,fictional_interest_hints:showFacts(JSON.parse(r.facts)).map(x=>x.text)}))};
+export async function readNpcMemorySnapshot(db,g,n,selfOnly=false){
+ scope(g,n);await reconcileNpcMemory(db,g,n,selfOnly);
+ const rows=(await db.prepare(`SELECT ${currentVersion} AS version,c.alias,i.facts FROM (SELECT 1) x LEFT JOIN community_novel_memory_imports i ON i.guild_id=? AND i.novel_id=? AND ${validCard('i')} AND ${validSource('i',selfOnly)} LEFT JOIN community_novel_cast c ON c.guild_id=i.guild_id AND c.novel_id=i.novel_id AND c.user_id=i.user_id ORDER BY c.alias`).bind(g,n,g,n).all()).results||[];
+ return {version:Number(rows[0]?.version||0),profiles:rows.filter(r=>r.alias!=null).map(r=>({alias:r.alias,fictional_interest_hints:showNpcMemoryFacts(JSON.parse(r.facts)).map(x=>x.text)}))};
 }
