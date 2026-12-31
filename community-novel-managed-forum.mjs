@@ -8,6 +8,8 @@ const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
 const fixed=[['home','小说大厅 · 连载总目录','小说大厅'],['cast','群友参演登记处','人物档案'],['proposals','群友提案委员会','群友提案'],['rewards','SOYO的系统奖励图鉴','系统图鉴']];
 const tags=['小说大厅','小说正文','剧情投票','群友提案','人物档案','系统图鉴'];
 const schema=[
+ "CREATE TABLE IF NOT EXISTS community_novel_forum_runs(guild_id TEXT NOT NULL,forum_id TEXT NOT NULL,run_id INTEGER PRIMARY KEY,started_at INTEGER NOT NULL,source TEXT NOT NULL,status TEXT NOT NULL,slot TEXT NOT NULL,error TEXT NOT NULL)",
+ "CREATE INDEX IF NOT EXISTS community_novel_forum_recent ON community_novel_forum_runs(guild_id,forum_id,run_id DESC)",
  "CREATE TABLE IF NOT EXISTS community_novel_forum_settings(guild_id TEXT NOT NULL,forum_id TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,lease_until INTEGER NOT NULL DEFAULT 0,lease_token TEXT NOT NULL DEFAULT '',pin_state TEXT NOT NULL DEFAULT '',PRIMARY KEY(guild_id,forum_id))",
  "CREATE TABLE IF NOT EXISTS community_novel_forum_posts(guild_id TEXT NOT NULL,forum_id TEXT NOT NULL,slot TEXT NOT NULL,status TEXT NOT NULL,thread_id TEXT,message_id TEXT,rendered TEXT NOT NULL DEFAULT '',error TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(guild_id,forum_id,slot))"
 ];
@@ -25,9 +27,44 @@ function scope(env,g){
 export async function initManagedForumSchema(db){for(const sql of schema)await db.prepare(sql).run();}
 export async function readManagedForum(env,g){
  const {db,f}=scope(env,g);await initManagedForumSchema(db);
- const settings=await db.prepare('SELECT enabled,pin_state FROM community_novel_forum_settings WHERE guild_id=? AND forum_id=?').bind(g,f).first();
+ const settings=await db.prepare('SELECT enabled,pin_state,lease_until FROM community_novel_forum_settings WHERE guild_id=? AND forum_id=?').bind(g,f).first();
  const posts=(await db.prepare('SELECT * FROM community_novel_forum_posts WHERE guild_id=? AND forum_id=? ORDER BY slot').bind(g,f).all()).results;
- return {enabled:settings?.enabled===1,pinState:settings?.pin_state||'',posts};
+ return {enabled:settings?.enabled===1,pinState:settings?.pin_state||'',leaseUntil:settings?.lease_until||0,posts};
+}
+export async function readForumProgress(env,g){
+ const {db,f}=scope(env,g);
+ const state=await readManagedForum(env,g);
+ const runs=(await db.prepare("SELECT started_at,source,status,slot,error FROM community_novel_forum_runs WHERE guild_id=? AND forum_id=? ORDER BY run_id DESC LIMIT 20").bind(g,f).all()).results;
+ return {...state,runs};
+}
+async function recordRun(db,g,f,now,source,result){
+ // Only internal codes, never a response body, stack, chat text or interaction token.
+ const {status,slot='',error}=result;
+ await db.batch([
+  db.prepare("INSERT INTO community_novel_forum_runs(guild_id,forum_id,started_at,source,status,slot,error) VALUES(?,?,?,?,?,?,?)")
+   .bind(g,f,now,source,status,slot,error||''),
+  db.prepare("DELETE FROM community_novel_forum_runs WHERE guild_id=? AND forum_id=? AND run_id IN (SELECT run_id FROM community_novel_forum_runs WHERE guild_id=? AND forum_id=? ORDER BY run_id DESC LIMIT -1 OFFSET 20)").bind(g,f,g,f)
+ ]);
+}
+function maintenanceFailure(e){
+ const message=String(e?.message||'');
+ if(/^novel_forum_(mismatch|tags_invalid|tag_moderated|tag_capacity|tag_invalid|threads_invalid)$/.test(message))return message;
+ if(/too many (subrequests|queries)|exceeded.*limit/i.test(message))return 'query_limit';
+ if(/D1_ERROR|SQLITE/i.test(message))return 'database_error';
+ if(['AbortError','TimeoutError','TypeError','SyntaxError'].includes(e?.name))return 'network_or_response_unknown';
+ return 'maintenance_failed';
+}
+// Reader helpers initialize the same schemas repeatedly. Deduplicate only successful
+// idempotent DDL in this tick. Never cache data, permissions or a cross-request promise.
+function forumDatabase(db){
+ const ready=new Set();
+ return {batch:items=>db.batch(items),prepare(sql){
+  if(!/^CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS /.test(sql))return db.prepare(sql);
+  return {async run(){
+   if(ready.has(sql))return;
+   const result=await db.prepare(sql).run();ready.add(sql);return result;
+  }};
+ }};
 }
 export async function setManagedForum(env,g,enabled){
  const {db,f}=scope(env,g);await initManagedForumSchema(db);
@@ -78,8 +115,10 @@ export async function publicSerialStatus(env,g,now=Date.now(),poll=null){
  return {progress,schedule,ballot};
 }
 export async function managedForumPayload(env,g,slot,posts=[],now=Date.now()){
+ return renderForumPayload(env,g,slot,posts,now,await readerChapters(env,g,{limit:8}));
+}
+async function renderForumPayload(env,g,slot,posts,now,chapters){
  const db=env.CHAT_DB;
- const chapters=await readerChapters(env,g,{limit:8});
  const known=new Map(posts.filter(p=>p.status==='published'&&snow(p.thread_id)).map(p=>[p.slot,p.thread_id]));
  if(slot==='home'){
   const latest=chapters.rows[0];
@@ -113,28 +152,43 @@ export async function managedForumPayload(env,g,slot,posts=[],now=Date.now()){
  const status=p.status==='open'?'投票开放':p.status==='tie'?'平票，等待裁决':p.winner?'已结算 · '+['A','B','C'][p.winner-1]+' 胜出':'已结算 · 无票，按原大纲推进';
  return msg('## 【系统 · 主线抉择】第 '+p.chapter+' 章\n'+clip(c?.preview||'',500)+'\n\n'+p.options.map((o,i)=>'**'+['A','B','C'][i]+'** · '+clip(o,150)+'（'+p.counts[i]+' 票）').join('\n')+'\n\n'+status+(p.status==='open'?'\n'+serial.ballot:'')+'\n来源章节：'+link(g,source.thread_id),[...(p.status==='open'?[row(...[1,2,3].map(k=>btn('投票 '+['A','B','C'][k-1],'vote-'+p.chapter+'-'+k)))]:[]),row(btn('共创中心','community'),btn('小说大厅','home'))]);
 }
-export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch}={}){
+export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch,manual=false}={}){
  const g=env.COMMUNITY_NOVEL_TEST_GUILD_ID;let scoped;try{scoped=scope(env,g);}catch{return {status:'disabled'};}
- const {db,f}=scoped;await initManagedForumSchema(db);
+ const {f}=scoped,db=forumDatabase(scoped.db);
+ env={...env,CHAT_DB:db};
+ await initManagedForumSchema(db);
  const token=crypto.randomUUID();
  const lease=await db.prepare("UPDATE community_novel_forum_settings SET lease_until=?,lease_token=? WHERE guild_id=? AND forum_id=? AND enabled=1 AND lease_until<=?").bind(now+120000,token,g,f,now).run();
  if(lease.meta?.changes!==1)return {status:'inactive_or_busy'};
+ try{
+  let result;
+  try{result=await maintainForum(env,g,f,db,now,fetcher);}
+  catch(e){result={status:'failed',error:maintenanceFailure(e)};}
+  try{await recordRun(db,g,f,now,manual?'manual':'cron',result);}
+  catch{console.warn('novel_forum_log_write_failed');return {...result,logFailed:true};}
+  return result;
+ }finally{await db.prepare("UPDATE community_novel_forum_settings SET lease_until=0,lease_token='' WHERE guild_id=? AND forum_id=? AND lease_token=?").bind(g,f,token).run();}
+}
+async function maintainForum(env,g,f,db,now,fetcher){
  const api=(path,method='GET',body)=>fetcher('https://discord.com/api/v10'+path,{method,headers:{Authorization:'Bot '+env.BOT_TOKEN,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'manual',signal:AbortSignal.timeout(12000)});
  const state=()=>readManagedForum(env,g);
- const fail=(r)=>'discord_http_'+r.status;
+ const fail=async r=>{
+  let code;
+  try{code=(await r.json()).code;}catch{}
+  return 'discord_http_'+r.status+(Number.isSafeInteger(code)?'_'+code:'');
+ };
  const refreshBlocked=async(slot,error)=>{
   await db.prepare("UPDATE community_novel_forum_posts SET error=?,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='published'").bind(error,now,g,f,slot).run();
   return {status:'refresh_blocked',slot,error};
  };
- try{
-  const response=await api('/channels/'+f);if(!response.ok)return {status:'forum_unavailable',error:fail(response)};
+  const response=await api('/channels/'+f);if(!response.ok)return {status:'forum_unavailable',error:await fail(response)};
   const forum=await response.json();if(forum.id!==f||forum.guild_id!==g||forum.type!==15)throw Error('novel_forum_mismatch');
   const merged=mergeForumTags(forum.available_tags||[]);
   if(merged.missing.length){
-   const r=await api('/channels/'+f,'PATCH',{available_tags:merged.available});return {status:r.ok?'tags_updated':'tags_blocked',error:r.ok?undefined:fail(r),missing:merged.missing};
+   const r=await api('/channels/'+f,'PATCH',{available_tags:merged.available});return {status:r.ok?'tags_updated':'tags_blocked',error:r.ok?undefined:await fail(r),missing:merged.missing};
   }
   const current=await state(),posts=current.posts,map=new Map(posts.map(p=>[p.slot,p]));
-  const latest=(await readerChapters(env,g,{limit:1})).rows[0];
+  const chapters=await readerChapters(env,g,{limit:8}),latest=chapters.rows[0];
   const pollChapter=latest?latest.chapter_no+1:0;
   const poll=pollChapter?await publishedPoll(env,g,pollChapter):null;
   const desired=[...fixed,...(poll?[['poll-'+pollChapter,'明日剧情 · 第 '+pollChapter+' 章','剧情投票']]:[])];
@@ -144,23 +198,25 @@ export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch}={})
   // initialization or refresh of every other slot. Persist the failure and retry
   // failed refreshes after independent work, oldest first.
   const failedSlot=slot=>{const p=map.get(slot);return p?.status==='published'&&!!p.error;};
-  desired.sort((a,b)=>Number(failedSlot(a[0]))-Number(failedSlot(b[0]))||(failedSlot(a[0])&&failedSlot(b[0])?map.get(a[0]).updated_at-map.get(b[0]).updated_at:0));
+  // Finish missing permanent posts before re-rendering the directory for each link.
+  const priority=slot=>failedSlot(slot)?2:!map.has(slot)&&fixed.some(([key])=>key===slot)?0:1;
+  desired.sort((a,b)=>priority(a[0])-priority(b[0])||(failedSlot(a[0])&&failedSlot(b[0])?map.get(a[0]).updated_at-map.get(b[0]).updated_at:0));
   for(const [slot,title,tag] of desired){
    const old=map.get(slot);if(old&&old.status!=='published')continue;
    if(failedSlot(slot)&&now-old.updated_at<300000)continue;
-   const payload=await managedForumPayload(env,g,slot,posts,now);if(!payload)continue;
+   const payload=await renderForumPayload(env,g,slot,posts,now,chapters);if(!payload)continue;
    const rendered=JSON.stringify(payload);if(old?.rendered===rendered)continue;
    if(old){
     // Only edit the registered starter message in the registered thread. Never create a replacement on 404.
     let thread,t;
-    try{thread=await api('/channels/'+old.thread_id);if(!thread.ok)return await refreshBlocked(slot,fail(thread));t=await thread.json();}
+    try{thread=await api('/channels/'+old.thread_id);if(!thread.ok)return await refreshBlocked(slot,await fail(thread));t=await thread.json();}
     catch{return await refreshBlocked(slot,'network_or_response_unknown');}
     if(t.id!==old.thread_id||t.parent_id!==f||t.guild_id!==g)return await refreshBlocked(slot,'novel_forum_thread_mismatch');
     if(t.thread_metadata?.locked)return await refreshBlocked(slot,'thread_locked');
     try{
-     if(t.thread_metadata?.archived){const reopen=await api('/channels/'+old.thread_id,'PATCH',{archived:false});if(!reopen.ok)return await refreshBlocked(slot,fail(reopen));}
+     if(t.thread_metadata?.archived){const reopen=await api('/channels/'+old.thread_id,'PATCH',{archived:false});if(!reopen.ok)return await refreshBlocked(slot,await fail(reopen));}
      const r=await api('/channels/'+old.thread_id+'/messages/'+old.message_id,'PATCH',payload);
-     if(!r.ok)return await refreshBlocked(slot,fail(r));
+     if(!r.ok)return await refreshBlocked(slot,await fail(r));
     }catch{return await refreshBlocked(slot,'network_or_response_unknown');}
     await db.prepare("UPDATE community_novel_forum_posts SET rendered=?,error=NULL,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='published'").bind(rendered,now,g,f,slot).run();
     return {status:'refreshed',slot};
@@ -172,23 +228,23 @@ export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch}={})
    try{
     const r=await api('/channels/'+f+'/threads','POST',{name:title,applied_tags:[tagId],auto_archive_duration:1440,message:payload});
     if(r.ok){const t=await r.json();if(snow(t.id)&&t.parent_id===f&&snow(t.message?.id)){status='published';threadId=t.id;messageId=t.message.id;error=null;}}
-    else{error=fail(r);if([400,401,403,404,405,413,429].includes(r.status))status='rejected';}
+    else{error=await fail(r);if([400,401,403,404,405,413,429].includes(r.status))status='rejected';}
    }catch{}
    await db.prepare("UPDATE community_novel_forum_posts SET status=?,thread_id=?,message_id=?,rendered=?,error=?,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='sending'").bind(status,threadId,messageId,status==='published'?rendered:'',error,now,g,f,slot).run();
    return {status,slot,error};
   }
   const home=map.get('home');
   if(home?.status==='published'&&current.pinState!=='pinned'){
-   const active=await api('/guilds/'+g+'/threads/active');if(!active.ok)return {status:'pin_blocked',error:fail(active)};
+   const active=await api('/guilds/'+g+'/threads/active');if(!active.ok)return {status:'pin_blocked',error:await fail(active)};
    const threads=(await active.json()).threads;if(!Array.isArray(threads))throw Error('novel_forum_threads_invalid');
    const pinned=threads.find(t=>t.parent_id===f&&(Number(t.flags)&2));
    if(pinned&&pinned.id!==home.thread_id)return {status:'pin_preserved'};
-   if(!pinned){const h=await api('/channels/'+home.thread_id);if(!h.ok)return {status:'pin_blocked',error:fail(h)};const t=await h.json();if(t.id!==home.thread_id||t.parent_id!==f||t.guild_id!==g||t.thread_metadata?.locked)return {status:'pin_blocked'};
-    const r=await api('/channels/'+home.thread_id,'PATCH',{flags:Number(t.flags||0)|2,...(t.thread_metadata?.archived?{archived:false}:{})});if(!r.ok)return {status:'pin_blocked',error:fail(r)};}
+   if(!pinned){const h=await api('/channels/'+home.thread_id);if(!h.ok)return {status:'pin_blocked',error:await fail(h)};const t=await h.json();if(t.id!==home.thread_id||t.parent_id!==f||t.guild_id!==g||t.thread_metadata?.locked)return {status:'pin_blocked'};
+    const r=await api('/channels/'+home.thread_id,'PATCH',{flags:Number(t.flags||0)|2,...(t.thread_metadata?.archived?{archived:false}:{})});if(!r.ok)return {status:'pin_blocked',error:await fail(r)};}
    await db.prepare("UPDATE community_novel_forum_settings SET pin_state='pinned' WHERE guild_id=? AND forum_id=?").bind(g,f).run();return {status:'pinned'};
   }
-  return {status:'up_to_date',blocked:posts.filter(p=>p.status!=='published'||p.error).map(p=>p.slot)};
- }finally{await db.prepare("UPDATE community_novel_forum_settings SET lease_until=0,lease_token='' WHERE guild_id=? AND forum_id=? AND lease_token=?").bind(g,f,token).run();}
+  const blocked=posts.filter(p=>p.status!=='published'||p.error).map(p=>p.slot);
+  return {status:blocked.length?'pending_attention':'up_to_date',blocked};
 }
 // Public entry points are verified against the exact registered message and guild.
 export async function verifiedPublicSlot(env,i){

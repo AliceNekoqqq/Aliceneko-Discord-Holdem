@@ -7,7 +7,7 @@ import {listNovelProposals,isProposalWindowClosed} from './community-novel-propo
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
 import {initPublicationSchema,readNovelPublication} from './community-novel-forum.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
-import {readManagedForum,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
+import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
 const P='novel-panel:',uid=i=>i.member?.user?.id;
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
@@ -29,7 +29,7 @@ function parse(i){
  return m&&m[1]===uid(i)?{action:m[2],arg:m[3]}:null;
 }
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set(['editor','status','outline','draft','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
+const editorActions=new Set(['editor','status','outline','draft','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(editorActions.has(action))return canUseNovel(env,i);
@@ -58,6 +58,89 @@ export function novelPanelModalResponse(env,i){
  const p=parse(i);if(i.type!==3||!p||!authorized(env,i,p.action))return null;
  return modalFor(i,p.action,p.arg);
 }
+const forumSlots={home:'小说大厅',cast:'参演登记处',proposals:'提案委员会',rewards:'系统奖励图鉴'};
+function slotName(slot){
+ return Object.hasOwn(forumSlots,slot)?forumSlots[slot]:/^poll-\d{1,6}$/.test(slot)?'第 '+slot.slice(5)+' 章投票':'';
+}
+const runLabels={
+ forum_unavailable:'读取论坛失败',tags_blocked:'更新标签失败',tags_updated:'已补齐标签',
+ refresh_blocked:'更新受阻',refreshed:'已更新',published:'已创建',rejected:'发帖被拒绝',
+ unknown:'发送结果未知，已锁定',pin_blocked:'大厅置顶受阻',pin_preserved:'保留其他置顶',
+ pinned:'大厅已置顶',up_to_date:'内容已同步',pending_attention:'有帖子待处理',
+ failed:'维护中断',claimed_elsewhere:'其他任务已接手',inactive_or_busy:'维护已暂停或正在执行',disabled:'维护未配置'
+};
+const forumReasons={
+ novel_forum_mismatch:'请核对服务器、频道 ID 和论坛类型',
+ novel_forum_tag_capacity:'标签空间不足，请为所需标签腾出位置',
+ novel_forum_tag_moderated:'已有同名受限标签，请核对标签权限',
+ novel_forum_tag_invalid:'标签不可用，请检查论坛标签',
+ novel_forum_tags_invalid:'论坛标签数据异常',novel_forum_threads_invalid:'无法读取帖子列表',
+ novel_forum_thread_mismatch:'已登记帖子与论坛不匹配',thread_locked:'帖子已锁定，请先解锁',
+ network_or_response_unknown:'网络异常或响应不完整',database_error:'数据库异常，请查看 Worker 日志',
+ query_limit:'本轮请求超限，请检查 Worker 日志',maintenance_failed:'请查看 Worker 日志'
+};
+function forumReason(error,stage){
+ if(!error)return '';
+ const http=/^discord_http_(\d{3})(?:_(\d{1,12}))?$/.exec(error);
+ if(!http)return Object.hasOwn(forumReasons,error)?forumReasons[error]:'请检查维护日志';
+ const [,status,code]=http;
+ const permission=stage==='tags_blocked'?'检查管理频道权限':stage==='pin_blocked'?'检查管理帖子权限':
+  stage==='forum_unavailable'?'检查查看频道权限':'检查查看频道、发帖及管理帖子权限';
+ const note=({400:'请求被拒，请检查标签及频道设置',401:'请核对机器人凭据',403:permission,
+  404:'请核对论坛或帖子是否存在',429:'Discord 限流，请稍后再试'})[status]||'Discord 服务异常';
+ return 'HTTP '+status+(code?' / '+code:'')+' · '+note;
+}
+function forumResult(r){
+ const name=slotName(r.slot),reason=forumReason(r.error,r.status);
+ return [name,Object.hasOwn(runLabels,r.status)?runLabels[r.status]:'状态未知',reason].filter(Boolean).join(' · ');
+}
+const runTime=(r,style='R')=>'<t:'+Math.floor(r.started_at/1000)+':'+style+'>';
+const runSource=r=>r.source==='manual'?'手动':'定时';
+async function forumPanel(env,i,logs=false,notice=''){
+ if(env.COMMUNITY_NOVEL_FORUM_MANAGEMENT_ENABLED!=='1')return base('论坛自动维护开关尚未配置。',[back(i,'editor')]);
+ if(!snow(env.COMMUNITY_NOVEL_FORUM_ID)||!env.BOT_TOKEN)return base('请检查论坛频道 ID 和机器人凭据是否已配置。',[back(i,'editor')]);
+ const s=await readForumProgress(env,i.guild_id),now=Date.now();
+ const last=s.runs[0],cron=s.runs.find(r=>r.source==='cron'),busy=s.leaseUntil>now;
+ if(logs){
+  const lines=s.runs.slice(0,10).map(r=>runTime(r,'f')+' · '+runSource(r)+' · '+forumResult(r));
+  return base(['## 论坛维护 · 运行日志','最近 10 轮，最新在前。时间按本地时区显示。','',...(
+   lines.length?lines:['暂无记录。启用后的首轮维护结束时会写入结果。'])].join('\n'),[
+   row(button(i,'刷新日志','forum_logs'),button(i,'返回进度','forum_admin'))]);
+ }
+ const map=new Map(s.posts.map(p=>[p.slot,p])),slots=Object.keys(forumSlots);
+ const count=slots.filter(k=>map.get(k)?.status==='published').length;
+ const issues=s.posts.filter(p=>p.status!=='published'||p.error);
+ const rejected=issues.filter(p=>p.status==='rejected').length;
+ const uncertain=issues.some(p=>['unknown','sending'].includes(p.status));
+ const pin=s.pinState==='pinned'?'已登记置顶':last?.status==='pin_preserved'?'保留已有置顶':last?.status==='pin_blocked'?'置顶受阻':'待检查';
+ const lines=['## 论坛初始化与维护',...(notice?[notice]:[]),
+  '**常驻帖 '+count+'/4**  '+'▰'.repeat(count)+'▱'.repeat(4-count)+'  '+count*25+'%',
+  '自动维护 · '+(s.enabled?'已开启':'未开启')+(busy?' · 本轮执行中':'')+'　大厅 · '+pin,''];
+ for(const slot of slots){
+  const p=map.get(slot),published=p?.status==='published';
+  const label=published?(p.error?'已创建，更新受阻':'已创建'):!p?'待创建':
+   p.status==='rejected'?'被拒绝':p.status==='sending'?(busy?'发送中':'发送待核实'):'结果未知';
+  const name=published&&snow(p.thread_id)?'['+forumSlots[slot]+'](https://discord.com/channels/'+i.guild_id+'/'+p.thread_id+')':forumSlots[slot];
+  lines.push((!p?'○ ':published&&!p.error?'✓ ':'⚠ ')+name+' · '+label+(p?.error?' · '+forumReason(p.error,p.status):''));
+ }
+ const polls=s.posts.filter(p=>/^poll-\d+$/.test(p.slot));
+ if(polls.length)lines.push('剧情投票帖 · 已创建 '+polls.filter(p=>p.status==='published').length+'，待处理 '+polls.filter(p=>p.status!=='published'||p.error).length+'（单独统计）');
+ lines.push('',last?'**最近执行** '+runTime(last)+' · '+runSource(last)+' · '+forumResult(last):'**最近执行** 暂无记录，首轮结束后显示。');
+ if(s.enabled){
+  if(!cron)lines.push('最近 20 轮内暂无定时记录。首次启用可等一分钟后刷新，仍无记录请检查定时触发器。');
+  else if(now-cron.started_at>180000)lines.push('⚠ 最近定时执行在 '+runTime(cron)+'，请检查定时触发器和 Worker 日志。');
+  else if(last!==cron)lines.push('最近定时执行 '+runTime(cron));
+  if(!busy&&!last?.error&&count<4&&slots.some(k=>!map.has(k)))lines.push('下一项常驻帖 · '+forumSlots[slots.find(k=>!map.has(k))]);
+ }else lines.push('启用后会在指定论坛补充标签和常驻帖。');
+ if(uncertain)lines.push('发送结果待核实，请先查看论坛。系统不会自动重发这些帖子。');
+ if(rejected)lines.push('有 '+rejected+' 项被明确拒绝。修复后可解除失败锁，再执行维护。');
+ lines.push('','-# 每分钟检查一次，每轮最多处理一个帖子。刷新只查看进度，立即维护可能公开发帖。');
+ return base(lines.join('\n'),[
+  row(button(i,'刷新进度','forum_admin',0,1),button(i,'立即维护','forum_refresh',0,2,!s.enabled||busy),button(i,'查看运行日志','forum_logs')),
+  row(button(i,'初始化／启用','forum_start',0,1,s.enabled),button(i,'暂停维护','forum_pause',0,2,!s.enabled),button(i,'解除明确失败锁','forum_retry',0,2,!rejected)),
+  back(i,'editor')]);
+}
+
 export async function renderNovelPanel(env,i,action='home',arg='0'){
  const editor=canUseNovel(env,i),db=env.CHAT_DB,g=i.guild_id,n='soyo';
  if(!authorized(env,i,action))return base('此页面未开放，或你没有相应权限。');
@@ -145,21 +228,17 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
    row(button(i,'结算提案','settle'),button(i,'开启主线','branch_open'),button(i,'结算主线','branch_close')),
    row(button(i,'论坛初始化与维护','forum_admin')),nav(i,true)]);
  }
- if(action==='forum_admin'){
-  if(env.COMMUNITY_NOVEL_FORUM_MANAGEMENT_ENABLED!=='1')return base('论坛自动维护开关尚未配置。',[back(i,'editor')]);
-  const s=await readManagedForum(env,g);
-  return base('## 论坛初始化与维护\n自动维护：'+(s.enabled?'已开启':'未开启')+'\n大厅置顶：'+(s.pinState==='pinned'?'已登记':'待处理或保留现有置顶')+'\n'+(s.posts.slice(-12).map(p=>p.slot+' · '+p.status+(p.error?' · '+p.error:'')).join('\n')||'尚无已登记功能帖。')+'\n初始化将补充缺少的标签及功能帖；保留已有标签、帖子与置顶。每次最多处理一个帖子，定时任务继续维护。',[
-   row(button(i,'初始化／启用','forum_start',0,1,s.enabled),button(i,'暂停维护','forum_pause',0,2,!s.enabled)),
-   row(button(i,'执行一次维护','forum_refresh',0,2,!s.enabled),button(i,'解除明确失败锁','forum_retry')),
-   back(i,'editor')]);
- }
+ if(action==='forum_admin'||action==='forum_logs')return forumPanel(env,i,action==='forum_logs');
  if(action==='forum_start')return confirm(i,'确认在配置的真实论坛新增所需标签及公开功能帖，并启用周期维护？不会删除现有内容。','forum_start_yes',0,'forum_admin');
- if(action==='forum_start_yes'){await setManagedForum(env,g,true);return base('已启用论坛维护。定时任务将逐项初始化；也可手动执行一次维护。',[back(i,'forum_admin')]);}
+ if(action==='forum_start_yes'){await setManagedForum(env,g,true);return forumPanel(env,i,false,'已启用论坛维护，定时任务将逐项处理。');}
  if(action==='forum_pause')return confirm(i,'确认暂停后续论坛维护及常驻功能帖按钮？现有帖子不会删除，已开始的请求不能撤销；章节正文内的投票仍受群友参与开关控制。','forum_pause_yes',0,'forum_admin');
- if(action==='forum_pause_yes'){await setManagedForum(env,g,false);return base('已暂停后续维护和常驻功能帖按钮。重新启用可恢复入口。',[back(i,'forum_admin')]);}
- if(action==='forum_refresh'){const s=await runManagedForumTick(env);return base('维护结果：'+s.status+(s.slot?' · '+s.slot:'')+(s.error?' · '+s.error:''),[back(i,'forum_admin')]);}
+ if(action==='forum_pause_yes'){await setManagedForum(env,g,false);return forumPanel(env,i,false,'已暂停后续维护和常驻功能帖按钮。重新启用可恢复入口。');}
+ if(action==='forum_refresh'){
+  const r=await runManagedForumTick(env,{manual:true});
+  return forumPanel(env,i,false,r.logFailed?'本轮未能写入日志 · '+forumResult(r):r.status==='inactive_or_busy'?'本轮未启动 · '+forumResult(r):'');
+ }
  if(action==='forum_retry')return confirm(i,'仅解除明确被 Discord 拒绝的功能帖任务。发送结果不明或仍发送中的记录不会解除。','forum_retry_yes',0,'forum_admin');
- if(action==='forum_retry_yes'){const n=await resetManagedForumRejected(env,g);return base('已解除 '+n+' 项明确失败记录。',[back(i,'forum_admin')]);}
+ if(action==='forum_retry_yes'){const n=await resetManagedForumRejected(env,g);return forumPanel(env,i,false,'已解除 '+n+' 项明确失败记录。');}
  if(action==='status'){const r=await command(env,i,'连载状态');return base(r.data.content,[row(button(i,'刷新','status'),button(i,'返回控制台','editor'))]);}
  if(action==='outline'||action==='draft'){
   if(!await readNovelWork(db,g,n))return base('作品尚未初始化，请先回到编辑控制台点击「初始化」。',[row(button(i,'返回控制台','editor'))]);
