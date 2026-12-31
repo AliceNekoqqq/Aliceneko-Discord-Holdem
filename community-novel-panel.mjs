@@ -1,7 +1,7 @@
 // Private, owner-bound novel navigation using native Discord components.
-import {canUseNovel,canParticipateNovel,canManageOwnCard,handleNovelCommand,branchText,cardText} from './community-novel-ui.mjs';
+import {canUseNovel,canParticipateNovel,canManageOwnCard,handleNovelCommand,readNovelReviewPage,branchText,cardText} from './community-novel-ui.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
-import {readNovelWork,readNovelDraft,parseChapter,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter} from './community-novel.mjs';
+import {readNovelWork,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter} from './community-novel.mjs';
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals,isProposalWindowClosed} from './community-novel-proposals.mjs';
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
@@ -255,19 +255,20 @@ async function renderPanel(env,i,action='home',arg='0'){
  if(action==='forum_retry_yes'){const n=await resetManagedForumRejected(env,g);return forumPanel(env,i,false,'已解除 '+n+' 项明确失败记录。');}
  if(action==='status'){const r=await command(env,i,'连载状态');return base(r.data.content,[row(button(i,'刷新','status'),button(i,'返回控制台','editor'))]);}
  if(action==='outline'||action==='draft'){
-  if(!await readNovelWork(db,g,n))return base('作品尚未初始化，请先回到编辑控制台点击「初始化」。',[row(button(i,'返回控制台','editor'))]);
   if(!validPage(page))return base('页码无效。',[back(i,'editor')]);
-  const r=await command(env,i,action==='outline'?'今日大纲':'审稿',{'页码':page});
+  let review=null,r;
+  if(action==='draft'){review=await readNovelReviewPage(db,g,n,page);r=review.reply;}
+  else{
+   if(!await readNovelWork(db,g,n))return base('作品尚未初始化，请先回到编辑控制台点击「初始化」。',[row(button(i,'返回控制台','editor'))]);
+   r=await command(env,i,'今日大纲',{'页码':page});
+  }
   const m=/第 (\d+)\/(\d+) 页/.exec(r.data.content),components=[];
   if(m)components.push(pager(i,action,Number(m[1]),Number(m[2])));
-  if(action==='draft'){
-   const j=await readNovelDraft(db,g,n).catch(()=>null);
-   if(j?.status==='draft'&&r.data.content.includes(j.jobId)){let valid=false;try{parseChapter(j.raw);valid=true;}catch{}
-    components.push(row(button(i,'批准当前稿件','approve',j.jobId,3,!valid),button(i,'退回','reject',j.jobId,4)));
-   }else if(j?.status==='needs_revision'){
-    let valid=false;try{const p=parseChapter(j.raw),w=await readNovelWork(db,g,n);valid=p.chapter===w.chapter_no+1&&await isCastJobCurrent(db,g,n,j.jobId);}catch{}
-    components.push(row(button(i,'恢复完整稿','recover',j.jobId,1,!valid),button(i,'退回截断稿','reject',j.jobId,4)));
-   }else if(j&&['blocked','unknown'].includes(j.status))components.push(row(button(i,'退回失败任务','reject',j.jobId,4)));
+  if(review){
+   const j=review.job;
+   if(j?.status==='draft'&&r.data.content.includes(j.jobId))components.push(row(button(i,'批准当前稿件','approve',j.jobId,3,!review.valid),button(i,'退回','reject',j.jobId,4)));
+   else if(j?.status==='needs_revision')components.push(row(button(i,'恢复完整稿','recover',j.jobId,1,!review.valid),button(i,'退回截断稿','reject',j.jobId,4)));
+   else if(j&&['blocked','unknown'].includes(j.status))components.push(row(button(i,'退回失败任务','reject',j.jobId,4)));
   }
   components.push(row(button(i,'刷新',action,page),button(i,'返回控制台','editor')));
   return base(r.data.content,components);

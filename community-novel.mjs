@@ -57,7 +57,7 @@ export function buildNovelBrief(work,previous,directive='',approved=[],roster={a
  if(serialized.length>24000){const fitted=fitGameReference(brief,gameHints,24000);if(!fitted)throw Error('novel_context_budget_exceeded');serialized=JSON.stringify(fitted);}
  return serialized;
 }
-export async function initNovelSchema(db){for(const sql of [WRITING_SCHEMA,...SCHEMA])await db.prepare(sql).run();await initProposalSchema(db);await initCastSchema(db);await initBranchSchema(db);}
+export async function initNovelSchema(db){await db.batch([WRITING_SCHEMA,...SCHEMA].map(sql=>db.prepare(sql)));await initProposalSchema(db);await initCastSchema(db);await initBranchSchema(db);}
 const getWork=(db,guild,id)=>db.prepare('SELECT * FROM community_novels WHERE guild_id=? AND id=?').bind(identifier(guild),identifier(id)).first();
 export async function createNovel(db,guild,id,bible=SOYO_STARTER){
  identifier(guild);identifier(id);
@@ -97,7 +97,7 @@ export async function readNovelDraft(db,guild,id){
  if(!w.pending_job)return null;
  const j=await db.prepare('SELECT id,status,draft,error FROM ai_writing_jobs WHERE id=?').bind(w.pending_job).first();
  if(!j)throw Error('novel_job_missing');
- return {jobId:j.id,status:j.status,error:j.error,raw:j.draft};
+ return {jobId:j.id,status:j.status,error:j.error,raw:j.draft,chapterNo:w.chapter_no+1};
 }
 // A length-marked job may already have returned a complete JSON object. An editor may restore it to draft, never approve it automatically.
 export async function recoverCompleteNovelDraft(db,guild,id,jobId){
