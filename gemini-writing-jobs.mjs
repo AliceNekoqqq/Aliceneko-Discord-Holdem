@@ -38,6 +38,7 @@ export async function runWritingJob(env,fetcher=fetch){
   const result=await r.json();draft=result.choices?.[0]?.message?.content;
   if(typeof draft!=='string'||!draft.trim()||draft.length>(novelJob?48000:24000)||draft.includes(key)){draft='';throw Error('invalid_or_sensitive_draft');}
   status=result.choices[0].finish_reason==='length'?'needs_revision':(reviewJob||planJob)&&result.choices[0].finish_reason!=='stop'?'blocked':'draft';
+  if(novelJob&&status==='needs_revision')error='output_length_limit';
   if((reviewJob||planJob)&&status==='blocked'){draft='';error=reviewJob?'invalid_review_finish_reason':'invalid_plan_finish_reason';}
  }catch(e){error=/^(http_\d+|invalid_[a-z_]+)$/.test(e.message)?e.message:'network_result_unknown_may_be_billed';if(error==='network_result_unknown_may_be_billed')status='unknown';}
  await db.prepare('UPDATE ai_writing_jobs SET status=?,draft=?,error=?,updated_at=? WHERE id=?').bind(status,draft,error,Date.now(),job.id).run();
