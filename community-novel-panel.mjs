@@ -13,6 +13,7 @@ import {readManualRun} from './community-novel-manual-state.mjs';
 import {manualStartSnapshot,startManualEditor,readManualEditorStatus,formatManualEditorStatus} from './community-novel-manual-editor.mjs';
 import {writerDiagnosticConfig,runWriterDiagnostic,formatWriterDiagnostic} from './community-novel-writer-diagnostics.mjs';
 import {continuityActions,continuityModal,renderContinuityPanel,submitContinuityForm} from './community-novel-continuity-panel.mjs';
+import {isReaderArchiveAction,isReaderArchiveInteraction,renderReaderArchivePanel,readerArchiveModalResponse,handleReaderArchiveInteraction} from './community-novel-reader-archive-panel.mjs';
 const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
 const P='novel-panel:',uid=i=>i.member?.user?.id;
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
@@ -66,6 +67,7 @@ function modalFor(i,action,arg){
  return continuityModal(i,action,arg,modal);
 }
 export function novelPanelModalResponse(env,i){
+ if(isReaderArchiveInteraction(i))return readerArchiveModalResponse(env,i);
  const p=parse(i);if(i.type!==3||!p||!authorized(env,i,p.action))return null;
  return modalFor(i,p.action,p.arg);
 }
@@ -154,6 +156,7 @@ async function forumPanel(env,i,logs=false,notice=''){
 }
 
 async function renderPanel(env,i,action='home',arg='0'){
+ if(isReaderArchiveAction(action))return renderReaderArchivePanel(env,i,action,String(arg));
  const editor=canUseNovel(env,i),db=env.CHAT_DB,g=i.guild_id,n='soyo';
  if(!authorized(env,i,action))return base('此页面未开放，或你没有相应权限。');
  if(!db)return base('小说数据库尚未配置。');
@@ -163,7 +166,7 @@ async function renderPanel(env,i,action='home',arg='0'){
   let latest=null;try{latest=await readerChapters(env,g,{limit:1});}catch(e){if(!editor)throw e;}
   return base('## 身为服主的我，竟然觉醒了三角洲行动系统\n我们永远不知道 SOYO 的系统奖励有多丰厚。\n\n'+(latest?.rows.length?'最新公开：第 '+latest.rows[0].chapter_no+' 章 · '+latest.rows[0].title+'\n累计公开 '+latest.total+' 章':'暂无公开章节。'),[
    ...(latest?.rows.length?[row(link('阅读最新章','https://discord.com/channels/'+g+'/'+latest.rows[0].thread_id))]:[]),
-   row(button(i,'章节目录','catalog',1,2),button(i,'系统奖励图鉴','rewards',1)),
+   row(button(i,'章节目录','catalog',1,2),button(i,'系统奖励图鉴','rewards',1),button(i,'故事回顾','arc_home')),
    row(button(i,'共创中心','community',0,1),...(editor?[button(i,'编辑控制台','editor')]:[]),button(i,'刷新','home'))
   ]);
  }
@@ -390,6 +393,7 @@ async function renderPanel(env,i,action='home',arg='0'){
  return base('页面不存在。',[back(i)]);
 }
 async function handlePanel(env,i){
+ if(isReaderArchiveInteraction(i))return handleReaderArchiveInteraction(env,i);
  const p=parse(i);if(!p||!authorized(env,i,p.action))return base('此面板不属于你，或功能未开放。请使用 /ai 小说 大厅。');
  try{
   if(i.type===5){
