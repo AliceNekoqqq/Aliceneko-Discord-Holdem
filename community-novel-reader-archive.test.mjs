@@ -6,9 +6,9 @@ import {previewReaderArchive,readReaderArchivePreview,approveReaderArchive,hideR
 const gid='12345678901234567',forum='22345678901234567',editor='32345678901234567',reader='42345678901234567';
 const otherGuild='12345678901234568',otherForum='22345678901234568';
 function setup(){
- const sqlite=new DatabaseSync(':memory:'),log=[];
+ const sqlite=new DatabaseSync(':memory:'),log=[];let tail=Promise.resolve();
  sqlite.exec("CREATE TABLE community_novel_chapters(guild_id TEXT,novel_id TEXT,chapter_no INTEGER,job_id TEXT,title TEXT,body TEXT,PRIMARY KEY(guild_id,novel_id,chapter_no)); CREATE TABLE community_novel_publications(guild_id TEXT,novel_id TEXT,chapter_no INTEGER,forum_id TEXT,status TEXT,thread_id TEXT,message_id TEXT,updated_at INTEGER,PRIMARY KEY(guild_id,novel_id,chapter_no));");
- const db={prepare(sql){log.push(sql);let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};}};
+ const db={prepare(sql){log.push(sql);let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){const run=tail.then(async()=>{sqlite.exec('BEGIN');try{const result=[];for(const stmt of statements)result.push(await stmt.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}});tail=run.catch(()=>{});return run;}};
  const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:gid,COMMUNITY_NOVEL_FORUM_ID:forum,DEVELOPER_DISCORD_USER_ID:editor};
  const interaction=(id=reader,options={})=>({guild_id:gid,channel_id:forum,member:{user:{id}},...options});
  const ed=interaction(editor),rd=interaction();
@@ -50,7 +50,7 @@ test('editor stages exact excerpts, explicit approval is required, public result
  const detail=await readReaderArchive(env,rd,p.id);assert.equal(detail.total,1);
  assert.deepEqual(detail.refs,[{chapterNo:1,title:'第1章',quote:quote(1),threadId:'52345678901234567'}]);
  assert.ok(log.every(sql=>sql.startsWith('SELECT')));
- assert.doesNotMatch(JSON.stringify(detail),/jobId|messageId|creator|bodyLength|publicationVersion|正文开始/);
+ assert.doesNotMatch(JSON.stringify(detail),/jobId|messageId|creator|bodyLength|proofId|body_snapshot|publicationVersion|正文开始/);
 });
 
 test('only contiguous scoped, approved/published chapter evidence; invalid quote and limits fail closed',async()=>{
@@ -151,4 +151,78 @@ test('private preview paging is owner-bound and rechecks every source, distinct 
  sqlite.prepare('UPDATE community_novel_publications SET status=? WHERE chapter_no=1').run('withdrawn');
  assert.equal(await readReaderArchivePreview(env,ed,p.id,{offset:3}),null);
  assert.equal(await approveReaderArchive(env,ed,p.id),false);
+});
+test('equal-length source tamper preserving selected quote still invalidates old approvals',async()=>{
+ const {env,ed,rd,add,sqlite}=setup();add(1);
+ const p=await previewReaderArchive(env,ed,hi(1));assert.equal(await approveReaderArchive(env,ed,p.id),true);
+ const old=sqlite.prepare('SELECT body FROM community_novel_chapters WHERE chapter_no=1').get().body;
+ const changed=old.replace('正文开始','伪造起点');assert.equal(changed.length,old.length);assert.notEqual(changed,old);assert.ok(changed.includes(quote(1)));
+ sqlite.prepare('UPDATE community_novel_chapters SET body=? WHERE chapter_no=1').run(changed);
+ assert.equal(await readReaderArchive(env,rd,p.id),null);
+ assert.equal((await listReaderArchive(env,rd)).total,0);
+ assert.equal(await approveReaderArchive(env,ed,p.id),false);
+ const p2=await previewReaderArchive(env,ed,hi(1));assert.notEqual(p2.id,p.id);assert.equal(p2.state,'preview');
+ assert.equal(await readReaderArchive(env,rd,p2.id),null);
+});
+test('proof snapshots are deduplicated and never exposed in public/private UI refs; concurrent preview/approval is idempotent',async()=>{
+ const {env,ed,rd,add,sqlite}=setup();add(1);
+ const results=await Promise.all(Array.from({length:5},()=>previewReaderArchive(env,ed,hi(1))));
+ assert.equal(new Set(results.map(r=>r.id)).size,1);const p=results[0];
+ const approvals=await Promise.all(Array.from({length:5},()=>approveReaderArchive(env,ed,p.id)));
+ assert.ok(approvals.every(Boolean));assert.equal((await listReaderArchive(env,rd)).total,1);
+ const recapEntry=await previewReaderArchive(env,ed,recap(1));
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_archive_source_proofs').get().n,1);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_reader_archive').get().n,2);
+ assert.doesNotMatch(JSON.stringify(recapEntry),/jobId|proofId|body_snapshot|正文开始/);
+ assert.doesNotMatch(JSON.stringify(await readReaderArchivePreview(env,ed,recapEntry.id)),/jobId|proofId|body_snapshot|正文开始/);
+ assert.doesNotMatch(sqlite.prepare('SELECT refs_json FROM community_novel_reader_archive WHERE archive_id=?').get(p.id).refs_json,/正文开始/);
+ const hides=await Promise.all(Array.from({length:5},()=>hideReaderArchive(env,ed,p.id)));
+ assert.equal(hides.filter(Boolean).length,1);assert.equal(await approveReaderArchive(env,ed,p.id),false);
+});
+test('source changes between selection and atomic staging cannot create valid preview or proof',async()=>{
+ const {db,env,ed,rd,add,sqlite}=setup();add(1);
+ const original=db.batch.bind(db);let tampered=false;
+ db.batch=async statements=>{
+  if(!tampered&&statements.length===2){
+   const old=sqlite.prepare('SELECT body FROM community_novel_chapters WHERE chapter_no=1').get().body;
+   sqlite.prepare('UPDATE community_novel_chapters SET body=? WHERE chapter_no=1').run(old.replace('正文开始','伪造起点'));tampered=true;
+  }
+  return original(statements);
+ };
+ await assert.rejects(previewReaderArchive(env,ed,hi(1)),/preview_unavailable/);
+ assert.equal(tampered,true);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_reader_archive').get().n,0);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_archive_source_proofs').get().n,0);
+ assert.equal((await listReaderArchive(env,rd)).total,0);
+});
+test('missing proof table or missing proof rows fails closed without reader migration',async()=>{
+ const {env,ed,rd,add,sqlite,log}=setup();add(1);
+ const p=await previewReaderArchive(env,ed,hi(1));await approveReaderArchive(env,ed,p.id);
+ sqlite.exec('DROP TABLE community_novel_archive_source_proofs');log.length=0;
+ assert.equal(await readReaderArchive(env,rd,p.id),null);assert.equal((await listReaderArchive(env,rd)).total,0);
+ assert.ok(log.every(q=>q.startsWith('SELECT')));
+ assert.equal(await approveReaderArchive(env,ed,p.id),false);
+ // A fresh explicit editor preview regenerates only the exact current public source proof.
+ const again=await previewReaderArchive(env,ed,hi(1));assert.equal(again.id,p.id);assert.equal(again.state,'approved');
+ sqlite.prepare('DELETE FROM community_novel_archive_source_proofs').run();
+ assert.equal(await readReaderArchive(env,rd,p.id),null);
+ assert.equal((await listReaderArchive(env,rd)).total,0);
+});
+test('maximum recap range and Unicode quote/body limits retain every exact source without leaking whole bodies',async()=>{
+ const {env,ed,rd,add,sqlite}=setup();
+ const selections=[];
+ for(let n=1;n<=30;n++){
+  const q='🪄'.repeat(150)+'第'+String(n).padStart(2,'0')+'章节原文摘录记载';
+  const body=q+'甲'.repeat(20000-q.length);assert.equal(body.length,20000);
+  add(n);sqlite.prepare('UPDATE community_novel_chapters SET body=? WHERE chapter_no=?').run(body,n);
+  selections.push({chapterNo:n,quote:q});
+ }
+ const p=await previewReaderArchive(env,ed,{kind:'recap',selections});assert.equal(p.refs.length,30);
+ assert.equal(await approveReaderArchive(env,ed,p.id),true);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_archive_source_proofs').get().n,30);
+ const final=await readReaderArchive(env,rd,p.id,{offset:29});assert.equal(final.total,30);
+ assert.equal(final.refs.length,1);assert.equal(final.refs[0].quote,selections[29].quote);
+ assert.doesNotMatch(JSON.stringify(final),/甲{10}|body_snapshot|proofId/);
+ sqlite.prepare('UPDATE community_novel_chapters SET body=replace(body,?,?) WHERE chapter_no=30').run('甲','乙');
+ assert.equal(await readReaderArchive(env,rd,p.id,{offset:0}),null);
 });
