@@ -11,7 +11,7 @@ const key=v=>typeof v==='string'&&/^[\w-]{1,80}$/.test(v);
 function scope(g,n,u){if(!key(g)||!key(n)||(u!==undefined&&!key(u)))throw Error('invalid_scope');}
 function field(v,max,min=1){if(typeof v!=='string'||v.trim().length<min||v.length>max||/[\u0000-\u001f\u007f]/.test(v))throw Error('invalid_npc_profile');return v.trim();}
 export function normalizeNpc(card){
- const alias=field(card.alias,30).normalize('NFKC');if(!/^[\p{L}\p{N} _·-]+$/u.test(alias)||/^soyo$/i.test(alias.replace(/[ _·-]/g,'')))throw Error('invalid_npc_alias');
+ const alias=field(card.alias,30).normalize('NFKC');if(!/^[\p{L}\p{N} _·-]+$/u.test(alias)||/^(?:soyo|苏幽璃)$/i.test(alias.replace(/[ _·-]/g,'')))throw Error('invalid_npc_alias');
  return {alias,personality:field(card.personality,120),voice:field(card.voice,100),role:field(card.role,100),boundaries:{comedy:card.comedy===true,defeat:card.defeat===true,antagonist:card.antagonist===true,exit:card.exit===true}};
 }
 const versionSQL="COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)";
