@@ -1,3 +1,4 @@
+import {describeWritingError} from './community-novel-writer-response.mjs';
 // Explicit single-chapter workflow. Advances only a stored editor request on the existing worker tick.
 // Never creates a daily run, approves a chapter, posts to Discord, or retries unknown requests.
 import {readNovelWork,queueNovelChapter,initNovelSchema} from './community-novel.mjs';
@@ -94,7 +95,7 @@ export function formatManualEditorStatus(s){
  const reason={manual_review_pass:'独立审稿通过，请人工检查并决定。',revision_limit:'已达一次自动返修上限，请人工决定。',editorial_risk:'审稿发现必须由人工决定的风险。',npc_consent_review:'涉及 NPC 授权，必须人工检查演绎。',novel_cast_changed:'人物授权已经变化，旧稿不得批准。',invalid_candidate:'正文结构无效，请人工处理。',continuity_metadata_missing:'模型漏填伏笔字段；人工通过将仅保存正文及原档案，不新增伏笔。',continuity_candidate_invalid:'本章伏笔编号、证据或版本核验未通过，请退回重写；稿件与旧账本保留。'};
  const lines=['## 第 '+s.chapter+' 章 · 完整写稿','策划：'+label(s.planStatus),'正文：'+label(s.writerStatus)+(s.revised?'（返修稿）':''),'独立审稿：'+label(s.reviewStatus)+(s.reviewVerdict?' / '+({pass:'通过',revise:'建议返修',human:'人工决定'}[s.reviewVerdict]||s.reviewVerdict):''),s.phase==='human'?'等待人工决定 · 不会自动批准或发布。':s.phase==='failed'?'策划失败 · 原任务保留，须人工退回，不自动重试。':'按已确认步骤推进 · 排队或请求中须等待结果，不会自动批准或发布。'];
  if(s.reason)lines.push(reason[s.reason]||'处理原因：'+s.reason);
- if(s.planError||s.writerError||s.reviewError)lines.push('接口错误：'+[s.planError,s.writerError,s.reviewError].filter(Boolean).join(' / '));
+ if(s.planError||s.writerError||s.reviewError)for(const [role,error] of [['策划',s.planError],['正文',s.writerError],['独立审稿',s.reviewError]])if(error)lines.push(role+'接口错误：'+describeWritingError(error));
  if(s.plan){const c=s.plan.chapters[0];lines.push('','**本章大纲**',s.plan.arc,'目标：'+c.goal,...c.beats.map(b=>'· '+b),'结尾钩子：'+c.hook);}
  return lines.join('\n');
 }

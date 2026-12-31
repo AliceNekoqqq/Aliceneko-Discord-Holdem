@@ -12,3 +12,31 @@ test('novel truncation reports length limit without silently promoting the parti
  const r=await runWritingJob({CHAT_DB:db,GEMINI_WRITER_API_KEY:'secret',GEMINI_WRITER_BASE_URL:'https://example.test'},async()=>Response.json({choices:[{message:{content:'{"body":"半篇'},finish_reason:'length'}]}));
  assert.equal(r.status,'needs_revision');assert.equal(r.error,'output_length_limit');assert.equal(db.state.result[1],'{"body":"半篇');
 });
+
+test('novel final text array is joined, while reasoning and refusal are never persisted',async()=>{
+ const db=fake('novel-test','群友共创连载：只写下一章，不发布。',24576),env={CHAT_DB:db,GEMINI_WRITER_API_KEY:'secret',GEMINI_WRITER_BASE_URL:'https://example.test'};
+ const r=await runWritingJob(env,async()=>Response.json({choices:[{message:{content:[{type:'text',text:'甲'},{type:'text',text:'乙'}],reasoning_content:'private reasoning'},finish_reason:'stop'}]}));
+ assert.equal(r.status,'draft');assert.equal(db.state.result[1],'甲乙');assert(!JSON.stringify(db.state.result).includes('private reasoning'));
+});
+test('novel provider failures have bounded reason codes and never persist raw content',async()=>{
+ const cases=[
+  [{error:{message:'private secret'}},'invalid_provider_response'],
+  [{choices:[]},'invalid_response_choices'],
+  [{choices:[{message:{content:null},finish_reason:'stop'}]},'invalid_response_empty'],
+  [{choices:[{message:{content:'',reasoning_content:'private reasoning'},finish_reason:'length'}]},'invalid_response_reasoning_only'],
+  [{choices:[{message:{content:[{type:'image',url:'private'}]},finish_reason:'stop'}]},'invalid_response_format'],
+  [{choices:[{message:{content:'draft',refusal:'private secret'},finish_reason:'stop'}]},'invalid_response_filtered'],
+  [{choices:[{message:{content:'draft'},finish_reason:'content_filter'}]},'invalid_response_filtered'],
+  [{choices:[{message:{content:[{type:'text',text:'sec'},{type:'text',text:'ret'}]},finish_reason:'stop'}]},'invalid_response_credential'],
+  [{choices:[{message:{content:'文'.repeat(48001)},finish_reason:'stop'}]},'invalid_response_oversize'],
+ ];
+ for(const [data,expected] of cases){
+  const db=fake('novel-test','群友共创连载：只写下一章，不发布。',24576);
+  const r=await runWritingJob({CHAT_DB:db,GEMINI_WRITER_API_KEY:'secret',GEMINI_WRITER_BASE_URL:'https://example.test'},async()=>Response.json(data));
+  assert.equal(r.status,'blocked',expected);assert.equal(r.error,expected);assert.equal(db.state.result[1],'');assert(!JSON.stringify(db.state.result).includes('private'));
+ }
+ const db=fake('novel-test','群友共创连载：只写下一章，不发布。',24576);
+ const env={CHAT_DB:db,GEMINI_WRITER_API_KEY:'secret',GEMINI_WRITER_BASE_URL:'https://example.test'};
+ const r=await runWritingJob(env,async()=>new Response('not json'));
+ assert.equal(r.status,'blocked');assert.equal(r.error,'invalid_response_json');assert.equal(db.state.result[1],'');
+});

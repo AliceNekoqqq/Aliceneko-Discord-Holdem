@@ -1,4 +1,5 @@
 // Editor-only API probe. No drafts, secrets, provider response text or automatic retries.
+import {extractNovelResponse,writerResponseErrors} from './community-novel-writer-response.mjs';
 import {writerEndpoint,writerModel} from './gemini-writing-jobs.mjs';
 const safeModel=(s,key)=>typeof s==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(s)&&!(key&&s.includes(key))?s:'（配置值隐藏或无效）';
 export function writerDiagnosticConfig(env){
@@ -49,16 +50,18 @@ export async function runWriterDiagnostic(env,g,kind,{fetcher=fetch,now=Date.now
    if(!Array.isArray(data?.data))return {...result,reason:truncated?'response_too_large':'invalid_response'};
    return {...result,reason:'ok',listed:data.data.some(x=>x?.id===model),pgCount:data.data.filter(x=>typeof x?.id==='string'&&x.id.startsWith('pg')).length,total:data.data.length};
   }
-  const choice=data?.choices?.[0];
-  return {...result,reason:typeof choice?.message?.content==='string'&&choice.message.content.trim()&&!choice.message.content.includes(key)?'ok':'invalid_response'};
+  if(truncated)return {...result,reason:'response_too_large'};
+  if(data===null)return {...result,reason:'invalid_response_json'};
+  try{extractNovelResponse(data,key,24000);return {...result,reason:'ok'};}catch(e){return {...result,reason:Object.hasOwn(writerResponseErrors,e.message)?e.message:'invalid_response'};}
  }catch(e){return {...config,kind,http,ray,ms:Date.now()-started,reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'network'};}
 }
 const reasonText={
+ ...writerResponseErrors,
  ok:'请求成功',disabled:'诊断未开放',unconfigured:'写作 URL 或 Key 未配置',cooldown:'同类检测间隔至少 30 秒，请稍后重试',
  cloudflare_530:'Cloudflare 无法连接或解析上游，需结合详细错误码检查中转服务',redirect:'接口返回重定向（为保护 Key 不跟随）',
  auth:'鉴权或访问权限未通过',rate_limit:'服务限流或额度不足',model_not_found:'模型不存在或未授权',route_or_model:'接口路由或模型不存在',
  upstream:'上游服务异常',http_error:'接口返回错误',invalid_response:'响应不符合预期 OpenAI JSON 格式，或没有有效正文',
- response_too_large:'模型列表超出安全读取上限',timeout:'请求超时，可能已计费',network:'网络或 DNS/TLS 连接异常'
+ response_too_large:'响应超出诊断安全读取上限',timeout:'请求超时，可能已计费',network:'网络或 DNS/TLS 连接异常'
 };
 export function formatWriterDiagnostic(config,result=null){
  const lines=['## 写作 API 诊断','实际请求域名：'+config.host,'API Key：'+(config.keyConfigured?'已配置（隐藏）':'未配置'),'正文模型：'+config.model,'策划模型：'+config.planModel,'审稿模型：'+config.reviewModel,'接口路径：配置地址 + OpenAI chat/completions'];

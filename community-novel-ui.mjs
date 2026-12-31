@@ -1,3 +1,4 @@
+import {describeWritingError} from './community-novel-writer-response.mjs';
 // Developer-only private test UI; deliberately disabled unless a single test guild is configured.
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,listNovelRewards,readNovelWork,initNovelSchema} from './community-novel.mjs';
 import {publishNovelChapter,resetRejectedPublication,initPublicationSchema,readNovelPublication} from './community-novel-forum.mjs';
@@ -90,7 +91,7 @@ export async function readNovelReviewPage(db,guild,id,page=1){
   return {reply:pageText(j.raw||'暂无返回正文。',page,header),job:j,valid};
  }
  if(j.status==='planning')return {reply:reply('任务：'+j.jobId+'\n独立策划中，正文尚未生成。请到完整写稿查看进度。'),job:j,valid:false};
- if(j.status!=='draft')return {reply:reply('任务：'+j.jobId+'\n状态：'+j.status+'\n'+(j.error?'错误类型：'+j.error+'\n':'')+'失败可退回。排队或请求中请勿重复生成。'),job:j,valid:false};
+ if(j.status!=='draft')return {reply:reply('任务：'+j.jobId+'\n状态：'+j.status+'\n'+(j.error?'错误类型：'+describeWritingError(j.error)+'\n':'')+'失败可退回。排队或请求中请勿重复生成。'),job:j,valid:false};
  if(!p)return {reply:pageText(j.raw,page,'草稿结构无效，不能通过。任务：'+j.jobId),job:j,valid:false};
  const editorial=snapshot.editorial;
  const manualText=j.manualPhase?'\n\n完整写稿：'+(j.manualPhase==='human'?'等待人工决定 · '+(j.manualReason||'审稿完成'):'独立审稿流程未结束，暂不可批准。'):'';
