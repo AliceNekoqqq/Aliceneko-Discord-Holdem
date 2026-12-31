@@ -203,14 +203,14 @@ test('outline candidate token cannot be guessed, replayed after cancel, shared, 
  await assert.rejects(confirmOutlineCandidate(db,'g2',n,editor,p.token,opts),/stale/);
  sql.exec("INSERT INTO community_novel_cast_versions VALUES ('g1','soyo',1)");
  await assert.rejects(confirmOutlineCandidate(db,g,n,editor,p.token,{...opts,expectedCastVersion:1}),/stale/);
- await assert.rejects(confirmOutlineCandidate(db,g,n,editor,p.token,opts),/busy/); // SQL guard catches mismatched current cast even if caller passed stale snapshot
+ await assert.rejects(confirmOutlineCandidate(db,g,n,editor,p.token,opts),/stale/); // SQL guard catches mismatched current cast even if caller passed stale snapshot
  const nextOpts={...opts,expectedCastVersion:1};
  p=await stageOutlineCandidate(db,g,n,editor,plan(),nextOpts);
  sql.exec("UPDATE community_novel_outline_candidates SET expires_at=0");
  await assert.rejects(confirmOutlineCandidate(db,g,n,editor,p.token,nextOpts),/stale/);
  p=await stageOutlineCandidate(db,g,n,editor,plan(),nextOpts);
  const final=await confirmOutlineCandidate(db,g,n,editor,p.token,nextOpts);assert.equal(final.revision,1);
- assert.equal((await confirmOutlineCandidate(db,g,n,editor,p.token,nextOpts)).existing,true);
+ await assert.rejects(confirmOutlineCandidate(db,g,n,editor,p.token,nextOpts),/stale/);assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM community_novel_outline_candidates').get().n,0);
  assert.equal((await readApprovedOutline(db,g,n)).revision,1);
 });
 test('random malformed and duplicate clue operations never produce an approval event',()=>{
@@ -234,4 +234,37 @@ test('two exact approval preflights serialize: only first transaction commits cl
  const second=await db.batch(await approvalStatements(db,c,b));assert.equal(second[0].meta.changes,0);assert.equal(second[1].meta.changes,0);assert.equal(second.at(-1).meta.changes,0);
  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM community_novel_clue_events').get().n,1);
  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM community_novel_chapters').get().n,1);
+});
+
+test('a replaced or cancelled confirmation cannot win after reading its old candidate; exact new token survives',async()=>{
+ for(const mode of ['replace','cancel']){
+  const {db,sql}=await setup(),opts={expectedRevision:0,expectedChapter:0,expectedCastVersion:0,excluded:[]},editor='editor';
+  const original=await stageOutlineCandidate(db,g,n,editor,plan(),opts);
+  // Pause only the final two-statement transaction after all preflight reads, before either write.
+  let entered,unblock;const reached=new Promise(r=>{entered=r;}),gate=new Promise(r=>{unblock=r;});
+  const oldBatch=db.batch;let paused=false;
+  db.batch=async stmts=>{if(!paused&&stmts.length===2){paused=true;entered();await gate;}return oldBatch.call(db,stmts);};
+  const pending=confirmOutlineCandidate(db,g,n,editor,original.token,opts);pending.catch(()=>{});
+  await reached;let replacement=null;
+  try{
+   if(mode==='replace'){
+    const next=plan();next.book_goal='候选B的新方向';replacement=await stageOutlineCandidate(db,g,n,editor,next,opts);
+    assert.equal(await cancelOutlineCandidate(db,g,n,editor,original.token),false);
+   }else assert.equal(await cancelOutlineCandidate(db,g,n,editor,original.token),true);
+  }finally{unblock();}
+  await assert.rejects(pending,/outline_confirmation_stale/);assert.equal(await readApprovedOutline(db,g,n),null);
+  if(replacement){assert.equal(sql.prepare('SELECT token FROM community_novel_outline_candidates').get().token,replacement.token);assert.equal((await confirmOutlineCandidate(db,g,n,editor,replacement.token,opts)).outline.book_goal,'候选B的新方向');}
+  else assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM community_novel_outline_candidates').get().n,0);
+ }
+});
+test('confirmation that expires after preflight cannot approve or consume the expired token',async()=>{
+ const {db,sql}=await setup(),opts={expectedRevision:0,expectedChapter:0,expectedCastVersion:0,excluded:[]},editor='editor';
+ const original=await stageOutlineCandidate(db,g,n,editor,plan(),opts),expires=Date.now()+1200;
+ sql.prepare('UPDATE community_novel_outline_candidates SET expires_at=? WHERE token=?').run(expires,original.token);
+ let entered,unblock;const reached=new Promise(r=>{entered=r;}),gate=new Promise(r=>{unblock=r;});
+ const oldBatch=db.batch;db.batch=async stmts=>{if(stmts.length===2){entered();await gate;}return oldBatch.call(db,stmts);};
+ const pending=confirmOutlineCandidate(db,g,n,editor,original.token,opts);pending.catch(()=>{});
+ await Promise.race([reached,pending.then(()=>{throw Error('expired candidate unexpectedly succeeded before gate');},e=>{throw e;})]);try{await new Promise(r=>setTimeout(r,Math.max(0,expires-Date.now()+30)));}finally{unblock();}
+ await assert.rejects(pending,/outline_confirmation_stale/);assert.equal(await readApprovedOutline(db,g,n),null);
+ const row=sql.prepare('SELECT token,expires_at FROM community_novel_outline_candidates').get();assert.equal(row.token,original.token);assert.equal(row.expires_at,expires);
 });
