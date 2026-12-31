@@ -594,3 +594,34 @@ test('publish panel separates ready, published, rejected and unknown statuses an
   const panel=await renderNovelPanel(env,editor,'publish',String(chapter));const labels=panel.components.flatMap(r=>r.components).map(c=>c.label);assert(labels.includes(want));for(const bad of not)assert(!labels.includes(bad));
  }
 });
+
+test('NPC self-service navigation remains usable when participation closes or the member leaves the forum',async()=>{
+ const {db}=setup();await createNovel(db,G,'soyo');
+ const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M};
+ const reader={type:3,guild_id:G,channel_id:F,member:{user:{id:T}}};
+ const pending=await applyNpc(db,G,'soyo',T,npc);assert.equal(await confirmNpc(db,G,'soyo',T,pending.revision),true);
+ const find=(panel,label)=>panel.components.flatMap(r=>r.components).find(b=>b.label===label);
+ const click=(e,i,b)=>{assert.ok(b);return handleNovelPanelInteraction(e,{...i,data:{custom_id:b.custom_id}});};
+ const card=await renderNovelPanel(env,reader,'card');
+ const back=find(card,'返回共创')||find(card,'返回');assert.match((await click(env,reader,back)).content,/共创中心/);
+ const closed={...env,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'0'};
+ for(const [e,i] of [[closed,reader],[env,{...reader,channel_id:M}]]){
+  const self=await renderNovelPanel(e,i,'card');
+  assert.match(self.content,/当前只能管理自己的角色/);
+  assert.ok(!find(self,'返回共创'));assert.ok(!find(self,'修订人物卡'));
+  assert.match((await click(e,i,find(self,'刷新角色'))).content,/我的角色/);
+  assert.match((await click(e,i,back)).content,/我的角色/);
+  const confirm=await click(e,i,find(self,'退出参演'));
+  assert.match((await click(e,i,find(confirm,'取消'))).content,/我的角色/);
+  assert.equal((await getNpc(db,G,'soyo',T)).status,'active');
+ }
+ const self=await renderNovelPanel(closed,reader,'card');
+ const confirm=await click(closed,reader,find(self,'退出参演'));
+ const result=await click(closed,reader,find(confirm,'确认'));
+ assert.match(result.content,/已撤回授权/);
+ const after=await click(closed,reader,find(result,'返回'));
+ assert.match(after.content,/已撤回后续使用授权/);assert.ok(!find(after,'退出参演'));assert.ok(find(after,'刷新角色'));
+ assert.equal((await getNpc(db,G,'soyo',T)).status,'withdrawn');
+ assert.match((await click(closed,{...reader,guild_id:F},back)).content,/不属于你|未开放/);
+});
+
