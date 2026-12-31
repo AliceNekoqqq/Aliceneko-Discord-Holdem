@@ -1,5 +1,17 @@
 // Versioned, compact writing skill for the SOYO community serial.
 export const SOYO_IDENTITY_FACT='本服服主苏幽璃与 SOYO 是同一位人物；小说主角在叙事中通常称苏幽璃，SOYO 是昵称/别称，不是另一人物。';
+export const SOYO_SELF_INTRO_ID='soyo-self-intro-once';
+export const SOYO_SELF_INTRO='奶奶的入，最奶的入，请多多关照奶入· 哪里有死斗，哪里就有咱，不挥拳就无法生存，绝 对只挥拳之入，展示纯度';
+const normalizeIntro=s=>String(s??'').normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu,'');
+const introMarkers=['奶奶的入','最奶的入','绝对只挥拳之入'];
+export function selfIntroUsage(candidate){
+ const body=normalizeIntro(candidate.body),metadata=normalizeIntro(JSON.stringify({title:candidate.title,canon:candidate.canon,preview:candidate.preview,reward_events:candidate.reward_events,branch_options:candidate.branch_options}));
+ if(introMarkers.some(m=>metadata.includes(m)))throw Error('novel_cameo_wrong_field');
+ const counts=introMarkers.map(m=>body.split(m).length-1);
+ if(counts.some(n=>n>1))throw Error('novel_cameo_repeated');
+ if(counts.some(n=>n===1)&&!body.includes(normalizeIntro(SOYO_SELF_INTRO)))throw Error('novel_cameo_incomplete');
+ return counts.some(n=>n===1);
+}
 export const SOYO_AUDIENCE=Object.freeze({
  readers:'本 Discord 服务器的群友，认识服主苏幽璃，也理解 SOYO 这个称呼；这是群内共创娱乐连载，不是面向陌生读者的泛化系统网文。',
  identity:SOYO_IDENTITY_FACT,
@@ -8,7 +20,7 @@ export const SOYO_AUDIENCE=Object.freeze({
  boundaries:'其余现实人物、性格、性别、口头禅、真实群聊原话与经历未知，不擅自补全为事实。仅使用本人授权的人物卡；其余群友以虚构匿名角色呈现，不影射具体未授权账号。小说系统奖励与战场均属虚构。'
 });
 export const SOYO_WRITING_SKILL=Object.freeze({
- version:'soyo-writing-v2-community',
+ version:'soyo-writing-v3-community-cameo',
  voice:'群内嘉豪：把熟悉的服主失踪趣事写成一本正经的宏大史诗。苏幽璃在场时以行动和选择显示实力，群友的熟悉感与虚构经历之间的反差自然生笑；不要靠旁白反复吹捧或写成陌生网文男主。',
  principles:[
   '先认人再立爽点：首章自然交代苏幽璃是群友熟悉的服主、SOYO是同一人；不把群友认得的主体改成泛化网文角色。后续名称自然变化，保持身份与现有剧情一致。',
