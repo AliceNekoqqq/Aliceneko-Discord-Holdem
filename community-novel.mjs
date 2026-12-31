@@ -132,19 +132,20 @@ export async function recoverCompleteNovelDraft(db,guild,id,jobId){
  return r.meta?.changes===1;
 }
 // Only an explicitly authorized reviewer may call this function. No auto-approval.
-export async function approveNovelChapter(db,guild,id,jobId,reviewedRaw){
+export async function approveNovelChapter(db,guild,id,jobId,reviewedRaw,{manualOverrideReason=null}={}){
  await initNovelSchema(db);identifier(jobId);const w=await getWork(db,guild,id);
  if(!w||w.pending_job!==jobId)throw Error('novel_job_mismatch');
  const j=await db.prepare('SELECT id,status,draft FROM ai_writing_jobs WHERE id=?').bind(jobId).first();
  if(j?.status!=='draft'||j.draft!==reviewedRaw)throw Error('novel_draft_changed_or_not_ready');
  if(!await isCastJobCurrent(db,guild,id,jobId))throw Error('novel_cast_changed');
  const manual=await readManualRun(db,guild,id,jobId);if(manual&&manual.phase!=='human')throw Error('manual_editor_review_pending');
+ if(manual&&manual.reason!=='manual_review_pass'&&manual.reason!==manualOverrideReason)throw Error('manual_editor_override_required');
  const p=parseChapter(reviewedRaw);if(p.chapter!==w.chapter_no+1)throw Error('novel_chapter_mismatch');
  const usedIntro=id==='soyo'&&selfIntroUsage(p);
  if(usedIntro&&await db.prepare('SELECT chapter_no FROM community_novel_cameos WHERE guild_id=? AND novel_id=? AND cameo_id=?').bind(guild,id,SOYO_SELF_INTRO_ID).first())throw Error('novel_cameo_already_used');
  const canonical=JSON.stringify(p.canon),now=Date.now();
  const result=await db.batch([
-  db.prepare("INSERT INTO community_novel_chapters(guild_id,novel_id,chapter_no,job_id,title,body,canon,preview,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=?) AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status='draft' AND draft=?) AND EXISTS(SELECT 1 FROM community_novel_cast_jobs WHERE job_id=? AND guild_id=? AND novel_id=? AND version=COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)) AND NOT EXISTS(SELECT 1 FROM community_novel_manual_edits m WHERE m.guild_id=? AND m.novel_id=? AND m.phase<>'human' AND "+MANUAL_MATCH+")").bind(guild,id,p.chapter,jobId,p.title,p.body,canonical,p.preview,now,guild,id,w.chapter_no,jobId,jobId,reviewedRaw,jobId,guild,id,guild,id,guild,id,jobId,jobId),
+  db.prepare("INSERT INTO community_novel_chapters(guild_id,novel_id,chapter_no,job_id,title,body,canon,preview,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=?) AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status='draft' AND draft=?) AND EXISTS(SELECT 1 FROM community_novel_cast_jobs WHERE job_id=? AND guild_id=? AND novel_id=? AND version=COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)) AND NOT EXISTS(SELECT 1 FROM community_novel_manual_edits m WHERE m.guild_id=? AND m.novel_id=? AND (m.phase<>'human' OR (m.reason<>'manual_review_pass' AND m.reason IS NOT ?)) AND "+MANUAL_MATCH+")").bind(guild,id,p.chapter,jobId,p.title,p.body,canonical,p.preview,now,guild,id,w.chapter_no,jobId,jobId,reviewedRaw,jobId,guild,id,guild,id,guild,id,manualOverrideReason,jobId,jobId),
   db.prepare('UPDATE community_novels SET chapter_no=?,canon=?,pending_job=NULL WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=? AND EXISTS(SELECT 1 FROM community_novel_chapters WHERE guild_id=? AND novel_id=? AND chapter_no=? AND job_id=?)').bind(p.chapter,canonical,guild,id,w.chapter_no,jobId,guild,id,p.chapter,jobId),
   db.prepare('INSERT INTO community_novel_branch_options(guild_id,novel_id,chapter_no,options_json) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novel_chapters WHERE guild_id=? AND novel_id=? AND chapter_no=? AND job_id=?) ON CONFLICT(guild_id,novel_id,chapter_no) DO NOTHING').bind(guild,id,p.chapter,JSON.stringify(p.branch_options),guild,id,p.chapter,jobId),
   db.prepare("UPDATE ai_writing_jobs SET status='blocked',brief='{}',draft='',error='novel_source_approved',updated_at=? WHERE status='queued' AND id IN (SELECT review_job_id FROM community_novel_reviews WHERE guild_id=? AND novel_id=? AND source_job_id=?) AND EXISTS(SELECT 1 FROM community_novel_chapters WHERE guild_id=? AND novel_id=? AND chapter_no=? AND job_id=?)").bind(now,guild,id,jobId,guild,id,p.chapter,jobId),
