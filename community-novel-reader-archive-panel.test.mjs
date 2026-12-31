@@ -12,7 +12,7 @@ const quote=n=>'苏幽璃迈出第 '+n+' 步，系统任务还在继续。🪄';
 function setup(){
  const sqlite=new DatabaseSync(':memory:'),log=[];
  sqlite.exec("CREATE TABLE community_novel_chapters(guild_id TEXT,novel_id TEXT,chapter_no INTEGER,job_id TEXT,title TEXT,body TEXT,PRIMARY KEY(guild_id,novel_id,chapter_no)); CREATE TABLE community_novel_publications(guild_id TEXT,novel_id TEXT,chapter_no INTEGER,forum_id TEXT,status TEXT,thread_id TEXT,message_id TEXT,updated_at INTEGER,PRIMARY KEY(guild_id,novel_id,chapter_no));");
- const db={prepare(sql){log.push(sql);let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};}};
+ const db={prepare(sql){log.push(sql);let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const stmt of statements)result.push(await stmt.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
  const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',
   COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F,DEVELOPER_DISCORD_USER_ID:E};
  const i=(user=R,type=3,other={})=>({type,guild_id:G,channel_id:F,member:{user:{id:user}},...other});
@@ -139,4 +139,56 @@ test('native limits, safe links/mentions, distinct pagination, and two-page arch
  assert.doesNotMatch(d.content,/https:\/\/example.test/);
  assert.match(d.content,/@\u200b123456789012345678/);
  const next=validate(await click(list,'下一页'));assert.equal(menu(next).options.length,1);assert.equal(find(next,'下一页').disabled,true);
+});
+
+test('adversarial forged owner/action/form/id/guild payloads remain inert and do not initialize archive',async()=>{
+ const {env,i,custom,raw,log,sqlite}=setup();
+ let seed=812113;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed;};
+ const actions=['arc_home','arc_manage','arc_preview','arc_approve_yes','arc_hide_yes','arc_submit_h','arc_submit_r','arc_pick_preview','arc_page_indicator'];
+ for(let j=0;j<180;j++){
+  const action=actions[random()%actions.length],arg=j%2===0?'a-'+'a'.repeat(32)+'_1':'z'.repeat(49+(random()%20));
+  const owner=j%3===0?E:'123456789012345680',user=j%3===0?R:E; // never the bound owner
+  const p=await raw(custom(owner,action,arg),user,j%5===0?5:3,{values:['a-'+'a'.repeat(32)],components:[]});
+  assert.match(p.content,/没有相应权限/);assert.equal(p.components.length,0);
+ }
+ const malformed=[
+  {custom_id:custom(E,'arc_submit_h')}, {custom_id:custom(E,'arc_submit_h'),components:{}},
+  {custom_id:custom(E,'arc_submit_h'),components:[{components:[{type:4,custom_id:'__proto__',value:'x'}]}]},
+  {custom_id:custom(E,'arc_submit_h'),components:[{components:[{type:4,custom_id:'chapter',value:'1'},{type:4,custom_id:'quote',value:'*'.repeat(321)}]}]},
+  {custom_id:custom(E,'arc_submit_r'),components:[{components:[{type:4,custom_id:'selections',value:'x'.repeat(4001)}]}]}
+ ];
+ for(const data of malformed){const result=await handleReaderArchiveInteraction(env,i(E,5,{data}));assert.match(result.content,/输入格式|原句|操作未完成/);}
+ const foreign=await handleReaderArchiveInteraction({...env,COMMUNITY_NOVEL_TEST_GUILD_ID:'987654321098765431'},i(E,3,{guild_id:G,data:{custom_id:custom(E,'arc_manage')}}));
+ assert.match(foreign.content,/没有相应权限/);
+ assert.equal(log.length,0);assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'community_novel_%archive%'").get().n,0);
+});
+test('maximum 4000-character recap modal and 20-digit owner, 30 consecutive chapters and every pagination ID',async()=>{
+ const {env,i,add,custom,submit,click,go}=setup(),owner='12345678901234567890';
+ env.DEVELOPER_DISCORD_USER_ID=owner;
+ const quotes=Array.from({length:30},(_,k)=>'第'+(k+1)+'章真实摘录');
+ let total=quotes.map((q,k)=>(k+1)+'|'+q).join('\n').length;
+ for(let k=0;k<quotes.length&&total<4000;k++){const n=Math.min(320-quotes[k].length,4000-total);quotes[k]+='甲'.repeat(n);total+=n;}
+ const input=quotes.map((q,k)=>(k+1)+'|'+q).join('\n');assert.equal(input.length,4000);
+ for(let k=0;k<quotes.length;k++)add(k+1,{body:'正文。'+quotes[k]+'。结束。'});
+ const modal=readerArchiveModalResponse(env,i(owner,3,{data:{custom_id:custom(owner,'arc_form_r')}}));validateModal(modal);
+ assert.match((await submit(modal,{selections:input+'甲'},owner)).content,/输入格式/);
+ let p=validate(await submit(modal,{selections:input},owner));assert.match(p.content,/第 1 \/ 30 段/);
+ for(let page=2;page<=30;page++){p=validate(await click(p,'下一页',owner));assert.match(p.content,new RegExp('第 '+page+' / 30 段'));assert.equal(find(p,'批准精选').disabled,page!==30);}
+ const confirmation=validate(await click(p,'批准精选',owner));await click(confirmation,'确认批准',owner);
+ assert.equal((await listReaderArchive(env,i(),{kind:'recap'})).total,1);
+});
+test('stale preview/confirmation from an equal-length source mutation cannot publish; visible text stays complete at max Unicode/Markdown limit',async()=>{
+ const {env,i,custom,add,submit,click,go,sqlite}=setup();
+ const q='*'.repeat(297)+'🪄'.repeat(11)+'尾';assert.equal(q.length,320);
+ const title='['.repeat(158)+'🪄';assert.equal(title.length,160);
+ add(1,{body:'原始'+q+'正文结束',title});
+ const modal=readerArchiveModalResponse(env,i(E,3,{data:{custom_id:custom(E,'arc_form_h')}}));validateModal(modal);
+ let p=validate(await submit(modal,{chapter:'1',quote:q}));assert.ok(p.content.includes('🪄'.repeat(11)+'尾'));const c=validate(await click(p,'批准精选',E));
+ const id=find(c,'确认批准').custom_id.split(':').at(-1);
+ sqlite.prepare("UPDATE community_novel_chapters SET body=replace(body,'原始','改写') WHERE chapter_no=1").run();
+ assert.match((await click(c,'确认批准',E)).content,/审批失败/);
+ assert.match((await go(E,'arc_preview',id+'_1')).content,/失效/);
+ assert.match((await go(R,'arc_detail',id+'_1')).content,/失效/);
+ p=validate(await submit(modal,{chapter:'1',quote:q}));assert.notEqual(find(p,'批准精选').custom_id.split(':').at(-1),id);
+ assert.ok(p.content.includes('🪄'.repeat(11)+'尾'));
 });
