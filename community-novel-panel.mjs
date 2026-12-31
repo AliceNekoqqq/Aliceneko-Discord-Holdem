@@ -1,7 +1,7 @@
 // Private, owner-bound novel navigation using native Discord components.
 import {canUseNovel,canParticipateNovel,canManageOwnCard,handleNovelCommand,branchText,cardText} from './community-novel-ui.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
-import {readNovelWork,readNovelDraft,parseChapter,listNovelChapters,readNovelChapter} from './community-novel.mjs';
+import {readNovelWork,readNovelDraft,parseChapter,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter} from './community-novel.mjs';
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals,isProposalWindowClosed} from './community-novel-proposals.mjs';
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
@@ -29,11 +29,11 @@ const option=(label,value,description)=>({label:safe(label,100),value:String(val
 function parse(i){
  // Leave room for a 20-digit owner and approve_yes within Discord's 100-character limit.
  const m=/^novel-panel:(\d{17,20}):([a-z_]{1,24}):([a-zA-Z0-9_-]{1,55})$/.exec(i.data?.custom_id||'');
- if(m&&m[3].length>48&&!/^(approve|reject)(_yes)?$/.test(m[2]))return null;
+ if(m&&m[3].length>48&&!/^(approve|reject|recover)(_yes)?$/.test(m[2]))return null;
  return m&&m[1]===uid(i)?{action:m[2],arg:m[3]}:null;
 }
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set(['writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
+const editorActions=new Set(['writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(editorActions.has(action))return canUseNovel(env,i);
@@ -264,10 +264,17 @@ async function renderPanel(env,i,action='home',arg='0'){
    const j=await readNovelDraft(db,g,n).catch(()=>null);
    if(j?.status==='draft'&&r.data.content.includes(j.jobId)){let valid=false;try{parseChapter(j.raw);valid=true;}catch{}
     components.push(row(button(i,'批准当前稿件','approve',j.jobId,3,!valid),button(i,'退回','reject',j.jobId,4)));
-   }else if(j&&['blocked','unknown','needs_revision'].includes(j.status))components.push(row(button(i,j.status==='needs_revision'?'退回截断稿':'退回失败任务','reject',j.jobId,4)));
+   }else if(j?.status==='needs_revision'){
+    let valid=false;try{const p=parseChapter(j.raw),w=await readNovelWork(db,g,n);valid=p.chapter===w.chapter_no+1&&await isCastJobCurrent(db,g,n,j.jobId);}catch{}
+    components.push(row(button(i,'恢复完整稿','recover',j.jobId,1,!valid),button(i,'退回截断稿','reject',j.jobId,4)));
+   }else if(j&&['blocked','unknown'].includes(j.status))components.push(row(button(i,'退回失败任务','reject',j.jobId,4)));
   }
   components.push(row(button(i,'刷新',action,page),button(i,'返回控制台','editor')));
   return base(r.data.content,components);
+ }
+ if(action==='recover'){
+  const ok=await recoverCompleteNovelDraft(db,g,n,arg);
+  return base(ok?'完整稿已恢复为待审状态，无需重新生成；请审阅完整正文及档案后批准。':'稿件仍不完整、已变化或授权已更新，未恢复；请刷新审稿。',[back(i,'draft')]);
  }
  if(action==='create')return result(env,i,'创建');
  if(action==='generate'){
