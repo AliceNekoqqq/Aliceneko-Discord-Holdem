@@ -1,0 +1,167 @@
+// Managed public forum, separate from private owner-bound panels.
+import {readerChapters,readerRewards} from './community-novel-reader.mjs';
+import {readNovelWork,readNovelChapter} from './community-novel.mjs';
+import {readBranchPoll} from './community-novel-branches.mjs';
+import {listNovelProposals} from './community-novel-proposals.mjs';
+const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
+const fixed=[['home','小说大厅 · 连载总目录','小说大厅'],['cast','群友参演登记处','人物档案'],['proposals','群友提案委员会','群友提案'],['rewards','SOYO的系统奖励图鉴','系统图鉴']];
+const tags=['小说大厅','小说正文','剧情投票','群友提案','人物档案','系统图鉴'];
+const schema=[
+ "CREATE TABLE IF NOT EXISTS community_novel_forum_settings(guild_id TEXT NOT NULL,forum_id TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,lease_until INTEGER NOT NULL DEFAULT 0,lease_token TEXT NOT NULL DEFAULT '',pin_state TEXT NOT NULL DEFAULT '',PRIMARY KEY(guild_id,forum_id))",
+ "CREATE TABLE IF NOT EXISTS community_novel_forum_posts(guild_id TEXT NOT NULL,forum_id TEXT NOT NULL,slot TEXT NOT NULL,status TEXT NOT NULL,thread_id TEXT,message_id TEXT,rendered TEXT NOT NULL DEFAULT '',error TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(guild_id,forum_id,slot))"
+];
+const clip=(s,n)=>{let x=String(s??'').slice(0,n);return /[\uD800-\uDBFF]$/.test(x)?x.slice(0,-1):x;};
+const link=(g,t)=>'https://discord.com/channels/'+g+'/'+t;
+const btn=(label,action)=>({type:2,style:2,label,custom_id:'novel-public:'+action});
+const urlBtn=(label,url)=>({type:2,style:5,label,url});
+const row=(...components)=>({type:1,components});
+const msg=(content,components=[])=>({content:clip(content,1950),components,allowed_mentions:{parse:[]}});
+function scope(env,g){
+ const f=env.COMMUNITY_NOVEL_FORUM_ID;
+ if(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_FORUM_MANAGEMENT_ENABLED!=='1'||!snow(g)||g!==env.COMMUNITY_NOVEL_TEST_GUILD_ID||!snow(f)||!env.CHAT_DB||!env.BOT_TOKEN)throw Error('novel_forum_management_disabled');
+ return {db:env.CHAT_DB,f};
+}
+export async function initManagedForumSchema(db){for(const sql of schema)await db.prepare(sql).run();}
+export async function readManagedForum(env,g){
+ const {db,f}=scope(env,g);await initManagedForumSchema(db);
+ const settings=await db.prepare('SELECT enabled,pin_state FROM community_novel_forum_settings WHERE guild_id=? AND forum_id=?').bind(g,f).first();
+ const posts=(await db.prepare('SELECT * FROM community_novel_forum_posts WHERE guild_id=? AND forum_id=? ORDER BY slot').bind(g,f).all()).results;
+ return {enabled:settings?.enabled===1,pinState:settings?.pin_state||'',posts};
+}
+export async function setManagedForum(env,g,enabled){
+ const {db,f}=scope(env,g);await initManagedForumSchema(db);
+ await db.prepare("INSERT INTO community_novel_forum_settings(guild_id,forum_id,enabled) VALUES(?,?,?) ON CONFLICT(guild_id,forum_id) DO UPDATE SET enabled=excluded.enabled").bind(g,f,enabled?1:0).run();
+}
+export function mergeForumTags(existing){
+ if(!Array.isArray(existing)||existing.some(t=>!snow(t.id)||typeof t.name!=='string'))throw Error('novel_forum_tags_invalid');
+ const missing=tags.filter(n=>!existing.some(t=>t.name===n&&!t.moderated));
+ if(existing.some(t=>missing.includes(t.name)))throw Error('novel_forum_tag_moderated');
+ if(existing.length+missing.length>20)throw Error('novel_forum_tag_capacity');
+ return {missing,available:[...existing.map(t=>({id:t.id,name:t.name,moderated:!!t.moderated,emoji_id:t.emoji_id??null,emoji_name:t.emoji_name??null})),...missing.map(name=>({name,moderated:false}))]};
+}
+async function publishedPoll(env,g,chapter){
+ if(chapter<2)return null;
+ const db=env.CHAT_DB,source=await db.prepare("SELECT thread_id FROM community_novel_publications WHERE guild_id=? AND novel_id='soyo' AND chapter_no=? AND forum_id=? AND status='published'").bind(g,chapter-1,env.COMMUNITY_NOVEL_FORUM_ID).first();
+ if(!source||!snow(source.thread_id))return null;
+ const p=await readBranchPoll(db,g,'soyo',chapter);if(!p)return null;
+ const c=await readNovelChapter(db,g,'soyo',chapter-1);
+ return {p,c,source};
+}
+export async function managedForumPayload(env,g,slot,posts=[]){
+ const db=env.CHAT_DB;
+ const chapters=await readerChapters(env,g,{limit:8});
+ const known=new Map(posts.filter(p=>p.status==='published'&&snow(p.thread_id)).map(p=>[p.slot,p.thread_id]));
+ if(slot==='home'){
+  const latest=chapters.rows[0];
+  const links=fixed.filter(([s])=>s!=='home'&&known.has(s)).map(([s,t])=>t+'：'+link(g,known.get(s)));
+  const vote=posts.filter(p=>/^poll-\d+$/.test(p.slot)&&p.status==='published'&&snow(p.thread_id)).sort((a,b)=>Number(b.slot.slice(5))-Number(a.slot.slice(5)))[0];if(vote)links.push('最新剧情投票：'+link(g,vote.thread_id));
+  return msg('## 身为服主的我，竟然觉醒了三角洲行动系统\n*我们永远不知道 SOYO 的系统奖励有多丰厚。*\n\n已公开 '+chapters.total+' 章\n'+(latest?'最新：第 '+latest.chapter_no+' 章 · '+clip(latest.title,100)+'\n':'暂无公开章节。\n')+'\n**功能入口**\n'+(links.join('\n')||'常驻功能帖初始化中。')+'\n\n**近期章节**\n'+(chapters.rows.map(c=>'第 '+c.chapter_no+' 章 · '+clip(c.title,70)+'\n'+link(g,c.thread_id)).join('\n')||'等待首章发布。')+'\n\n点击下方按钮打开仅自己可见的面板。',[row(btn('章节目录','catalog'),btn('共创中心','community'),btn('奖励图鉴','rewards'),...(latest?[urlBtn('最新章节',link(g,latest.thread_id))]:[]))]);
+ }
+ if(slot==='cast')return msg('## 群友参演登记处\n自愿申请虚构人物卡，本人确认后才用于创作。性格、语气、身份和演绎许可仅在私密面板中填写；不要在公开评论中提供私人信息。可以随时撤回后续授权，已发布章节不自动删除。',[row(btn('申请／管理角色','card'),btn('小说大厅','home'))]);
+ if(slot==='rewards'){
+  const rewards=await readerRewards(env,g,{limit:5});
+  return msg('## SOYO 的系统奖励图鉴\n已公开 '+rewards.total+' 条奖励记录\n\n'+(rewards.rows.map(r=>'第 '+r.chapter_no+' 章 · '+clip(r.kind,20)+' · **'+clip(r.name,80)+'**\n'+clip(r.detail,180)).join('\n\n')||'系统奖励仍然是个谜。'),[row(btn('完整图鉴','rewards'),btn('小说大厅','home'))]);
+ }
+ if(slot==='proposals'){
+  // Proposals are public only for the next chapter after the latest published chapter.
+  // Never disclose a future batch's private working state or unpublished decisions.
+  const chapter=(chapters.rows[0]?.chapter_no||0)+1;
+  const work=await readNovelWork(db,g,'soyo');
+  const proposals=work&&work.chapter_no===chapter-1?await listNovelProposals(db,g,'soyo',chapter):[];
+  return msg('## 群友提案委员会\n至少 5 票赞成且赞成率达到 60% 方可通过。请勿提交现实隐私。\n\n'+(proposals.length?'当前公开轮次 · 第 '+chapter+' 章\n'+proposals.map(p=>clip(p.idea,100)+' · '+p.yes_count+' 赞成 / '+p.no_count+' 反对 · '+({open:'开放',approved:'通过',rejected:'未通过'}[p.status]||'已结算')).join('\n'):'暂无可展示的公开提案。'),[row(btn('查看／投票／提交提案','proposals'),btn('小说大厅','home'))]);
+ }
+ const match=/^poll-(\d{1,6})$/.exec(slot);if(!match)return null;
+ const data=await publishedPoll(env,g,Number(match[1]));if(!data)return null;
+ const {p,c,source}=data;
+ const status=p.status==='open'?'投票开放':p.status==='tie'?'平票，等待裁决':p.winner?'已结算 · '+['A','B','C'][p.winner-1]+' 胜出':'已结算 · 无票，按原大纲推进';
+ return msg('## 明日剧情 · 第 '+p.chapter+' 章\n'+clip(c?.preview||'',500)+'\n\n'+p.options.map((o,i)=>'**'+['A','B','C'][i]+'** · '+clip(o,150)+'（'+p.counts[i]+' 票）').join('\n')+'\n\n'+status+'\n来源章节：'+link(g,source.thread_id),[...(p.status==='open'?[row(...[1,2,3].map(k=>btn('投票 '+['A','B','C'][k-1],'vote-'+p.chapter+'-'+k)))]:[]),row(btn('共创中心','community'),btn('小说大厅','home'))]);
+}
+export async function runManagedForumTick(env,{now=Date.now(),fetcher=fetch}={}){
+ const g=env.COMMUNITY_NOVEL_TEST_GUILD_ID;let scoped;try{scoped=scope(env,g);}catch{return {status:'disabled'};}
+ const {db,f}=scoped;await initManagedForumSchema(db);
+ const token=crypto.randomUUID();
+ const lease=await db.prepare("UPDATE community_novel_forum_settings SET lease_until=?,lease_token=? WHERE guild_id=? AND forum_id=? AND enabled=1 AND lease_until<=?").bind(now+120000,token,g,f,now).run();
+ if(lease.meta?.changes!==1)return {status:'inactive_or_busy'};
+ const api=(path,method='GET',body)=>fetcher('https://discord.com/api/v10'+path,{method,headers:{Authorization:'Bot '+env.BOT_TOKEN,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'manual',signal:AbortSignal.timeout(12000)});
+ const state=()=>readManagedForum(env,g);
+ const fail=(r)=>'discord_http_'+r.status;
+ const refreshBlocked=async(slot,error)=>{
+  await db.prepare("UPDATE community_novel_forum_posts SET error=?,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='published'").bind(error,now,g,f,slot).run();
+  return {status:'refresh_blocked',slot,error};
+ };
+ try{
+  const response=await api('/channels/'+f);if(!response.ok)return {status:'forum_unavailable',error:fail(response)};
+  const forum=await response.json();if(forum.id!==f||forum.guild_id!==g||forum.type!==15)throw Error('novel_forum_mismatch');
+  const merged=mergeForumTags(forum.available_tags||[]);
+  if(merged.missing.length){
+   const r=await api('/channels/'+f,'PATCH',{available_tags:merged.available});return {status:r.ok?'tags_updated':'tags_blocked',error:r.ok?undefined:fail(r),missing:merged.missing};
+  }
+  const current=await state(),posts=current.posts,map=new Map(posts.map(p=>[p.slot,p]));
+  const latest=(await readerChapters(env,g,{limit:1})).rows[0];
+  const pollChapter=latest?latest.chapter_no+1:0;
+  const poll=pollChapter?await publishedPoll(env,g,pollChapter):null;
+  const desired=[...fixed,...(poll?[['poll-'+pollChapter,'明日剧情 · 第 '+pollChapter+' 章','剧情投票']]:[])];
+  // Repair old poll display once settled, even after a later round appears.
+  for(const p of posts)if(/^poll-\d+$/.test(p.slot)&&p.status==='published'&&!desired.some(x=>x[0]===p.slot)&&!p.rendered.includes('已结算 ·'))desired.push([p.slot,'明日剧情','剧情投票']);
+  // A locked, removed or temporarily unavailable registered post must not block
+  // initialization or refresh of every other slot. Persist the failure and retry
+  // failed refreshes after independent work, oldest first.
+  const failedSlot=slot=>{const p=map.get(slot);return p?.status==='published'&&!!p.error;};
+  desired.sort((a,b)=>Number(failedSlot(a[0]))-Number(failedSlot(b[0]))||(failedSlot(a[0])&&failedSlot(b[0])?map.get(a[0]).updated_at-map.get(b[0]).updated_at:0));
+  for(const [slot,title,tag] of desired){
+   const old=map.get(slot);if(old&&old.status!=='published')continue;
+   if(failedSlot(slot)&&now-old.updated_at<300000)continue;
+   const payload=await managedForumPayload(env,g,slot,posts);if(!payload)continue;
+   const rendered=JSON.stringify(payload);if(old?.rendered===rendered)continue;
+   if(old){
+    // Only edit the registered starter message in the registered thread. Never create a replacement on 404.
+    let thread,t;
+    try{thread=await api('/channels/'+old.thread_id);if(!thread.ok)return await refreshBlocked(slot,fail(thread));t=await thread.json();}
+    catch{return await refreshBlocked(slot,'network_or_response_unknown');}
+    if(t.id!==old.thread_id||t.parent_id!==f||t.guild_id!==g)return await refreshBlocked(slot,'novel_forum_thread_mismatch');
+    if(t.thread_metadata?.locked)return await refreshBlocked(slot,'thread_locked');
+    try{
+     if(t.thread_metadata?.archived){const reopen=await api('/channels/'+old.thread_id,'PATCH',{archived:false});if(!reopen.ok)return await refreshBlocked(slot,fail(reopen));}
+     const r=await api('/channels/'+old.thread_id+'/messages/'+old.message_id,'PATCH',payload);
+     if(!r.ok)return await refreshBlocked(slot,fail(r));
+    }catch{return await refreshBlocked(slot,'network_or_response_unknown');}
+    await db.prepare("UPDATE community_novel_forum_posts SET rendered=?,error=NULL,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='published'").bind(rendered,now,g,f,slot).run();
+    return {status:'refreshed',slot};
+   }
+   const tagId=forum.available_tags.find(t=>t.name===tag&&!t.moderated)?.id;if(!snow(tagId))throw Error('novel_forum_tag_invalid');
+   const claim=await db.prepare("INSERT INTO community_novel_forum_posts(guild_id,forum_id,slot,status,updated_at) VALUES(?,?,?,'sending',?) ON CONFLICT DO NOTHING").bind(g,f,slot,now).run();
+   if(claim.meta?.changes!==1)return {status:'claimed_elsewhere',slot};
+   let status='unknown',threadId=null,messageId=null,error='network_or_response_unknown';
+   try{
+    const r=await api('/channels/'+f+'/threads','POST',{name:title,applied_tags:[tagId],auto_archive_duration:1440,message:payload});
+    if(r.ok){const t=await r.json();if(snow(t.id)&&t.parent_id===f&&snow(t.message?.id)){status='published';threadId=t.id;messageId=t.message.id;error=null;}}
+    else{error=fail(r);if([400,401,403,404,405,413,429].includes(r.status))status='rejected';}
+   }catch{}
+   await db.prepare("UPDATE community_novel_forum_posts SET status=?,thread_id=?,message_id=?,rendered=?,error=?,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='sending'").bind(status,threadId,messageId,status==='published'?rendered:'',error,now,g,f,slot).run();
+   return {status,slot,error};
+  }
+  const home=map.get('home');
+  if(home?.status==='published'&&current.pinState!=='pinned'){
+   const active=await api('/guilds/'+g+'/threads/active');if(!active.ok)return {status:'pin_blocked',error:fail(active)};
+   const threads=(await active.json()).threads;if(!Array.isArray(threads))throw Error('novel_forum_threads_invalid');
+   const pinned=threads.find(t=>t.parent_id===f&&(Number(t.flags)&2));
+   if(pinned&&pinned.id!==home.thread_id)return {status:'pin_preserved'};
+   if(!pinned){const h=await api('/channels/'+home.thread_id);if(!h.ok)return {status:'pin_blocked',error:fail(h)};const t=await h.json();if(t.id!==home.thread_id||t.parent_id!==f||t.guild_id!==g||t.thread_metadata?.locked)return {status:'pin_blocked'};
+    const r=await api('/channels/'+home.thread_id,'PATCH',{flags:Number(t.flags||0)|2,...(t.thread_metadata?.archived?{archived:false}:{})});if(!r.ok)return {status:'pin_blocked',error:fail(r)};}
+   await db.prepare("UPDATE community_novel_forum_settings SET pin_state='pinned' WHERE guild_id=? AND forum_id=?").bind(g,f).run();return {status:'pinned'};
+  }
+  return {status:'up_to_date',blocked:posts.filter(p=>p.status!=='published'||p.error).map(p=>p.slot)};
+ }finally{await db.prepare("UPDATE community_novel_forum_settings SET lease_until=0,lease_token='' WHERE guild_id=? AND forum_id=? AND lease_token=?").bind(g,f,token).run();}
+}
+// Public entry points are verified against the exact registered message and guild.
+export async function verifiedPublicSlot(env,i){
+ let s;try{s=scope(env,i.guild_id);}catch{return null;}
+ const {db,f}=s;await initManagedForumSchema(db);
+ const r=await db.prepare("SELECT p.slot FROM community_novel_forum_posts p JOIN community_novel_forum_settings s ON s.guild_id=p.guild_id AND s.forum_id=p.forum_id WHERE p.guild_id=? AND p.forum_id=? AND p.thread_id=? AND p.message_id=? AND p.status='published' AND s.enabled=1").bind(i.guild_id,f,i.channel_id,i.message?.id||'').first();
+ return r?.slot||null;
+}
+export async function resetManagedForumRejected(env,g){
+ const {db,f}=scope(env,g);await initManagedForumSchema(db);
+ const r=await db.prepare("DELETE FROM community_novel_forum_posts WHERE guild_id=? AND forum_id=? AND status='rejected'").bind(g,f).run();return r.meta?.changes||0;
+}
+

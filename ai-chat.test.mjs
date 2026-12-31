@@ -408,7 +408,7 @@ test("Gemini requests disable request storage and keep the key out of the URL", 
   const body = buildGenerateContentRequest([{role:"user",parts:[{text:"你好"}]}],"爱讲冷笑话");
   assert.equal(body.store,false);
   assert.equal(body.contents[0].role,"user");
-  assert.equal(body.generationConfig.maxOutputTokens,1024);
+  assert.equal(body.generationConfig.maxOutputTokens,4096);
   assert.match(body.systemInstruction.parts[0].text,/每次都把意思说完整/); 
   assert.match(body.systemInstruction.parts[0].text,/爱讲冷笑话/);
   const env = {GEMINI_API_KEY:"test-secret",GEMINI_MODEL:"gemini-3.8-flash",GEMINI_PERSONA:"爱讲冷笑话"};
@@ -433,7 +433,7 @@ test("custom Gemini gateway uses OpenAI chat completions with memory and persona
   assert.deepEqual(built.messages.map(message=>message.role),["system","user","assistant","user"]);
   assert.match(built.messages[0].content,/爱讲冷笑话/);
   assert.equal(built.messages[2].content,"上一轮回复");
-  assert.equal(built.max_tokens,1024);
+  assert.equal(built.max_tokens,4096);
   assert.equal(built.stream,false);
 
   const env = {
@@ -477,7 +477,7 @@ test("incomplete Chinese chat replies continue from the cutoff without repeating
   assert.equal(answer,"UNO 其实很简单，最先打光手牌就能获胜。");
   assert.equal(requests.length,2);
   assert.match(requests[1].messages.at(-1).content,/紧接停止处继续/);
-  assert.equal(requests[1].max_tokens,1024);
+  assert.equal(requests[1].max_tokens,4096);
 });
 
 test("provider token-limit finish reasons trigger a continuation", async () => {
@@ -694,7 +694,7 @@ test("published knowledge document is generated from the Worker knowledge source
 
 test("AI command exposes member memory, channel memory and independently configurable host features", () => {
   const groups = aiCommand.options.map(group=>group.name);
-  assert.deepEqual(groups,["生图","模型","记忆","关系","频道记忆","主持"]);
+  assert.deepEqual(groups,["生图","模型","小说","记忆","关系","频道记忆","主持"]);
   assert.equal(groups.includes("管理员助手"),false);
   assert.equal(groups.includes("人格"),false);
   assert.deepEqual(aiCommand.options.find(group=>group.name==="频道记忆").options.map(option=>option.name),["查看","开启","关闭","清除"]);

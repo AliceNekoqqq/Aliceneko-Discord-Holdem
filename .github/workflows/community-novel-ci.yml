@@ -1,0 +1,28 @@
+name: Community Novel CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'community-novel*.mjs'
+      - 'data/community-novel-deltaforce.json'
+      - 'gemini-writing-jobs*.mjs'
+      - 'ai-chat.mjs'
+      - 'worker.mjs'
+      - '.github/workflows/community-novel-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  novel-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run isolated novel and writer tests
+        run: node --test community-novel*.test.mjs gemini-writing-jobs.test.mjs

@@ -9,6 +9,10 @@ import {DuelRoulettePenalties} from './duel-roulette-penalties.mjs';
 import {isDuelRoulette} from './duel-roulette-model.mjs';
 import {duelCommand,devilCommand} from './duel-roulette-ui.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
+import {runNovelDailyTick} from './community-novel-daily.mjs';
+import {handleNovelBranchButton} from './community-novel-ui.mjs';
+import {isNovelPanelInteraction,novelPanelModalResponse,handleNovelPanelInteraction,handleNovelPublicInteraction} from './community-novel-panel.mjs';
+import {runManagedForumTick} from './community-novel-managed-forum.mjs';
 import {flowerInteraction,finishFlower} from './flower-ui.mjs';
 import {registerCommands,commandInventory,sameCommand} from './command-registration.mjs';
 import {CityPanel} from './city-panel.mjs';
@@ -59,7 +63,7 @@ import { BoardSync } from './board-sync.mjs';
 import { PrivatePanels } from './private-panels.mjs';
 import { initializeLifecycle, nextLifecycleAlarm, automaticCloseReason, idleWarning, takeoverAt, canTakeover, touchOwner, effectiveHumanAction } from './lifecycle.mjs';
 import { board, quickRaises, confirmation, handPanel, management, panelAction, button, row } from './ui.mjs';
-const COMMAND_VERSION='games-city2-flower-panel-duel-roulette-marriage2-casino3-identity2-prank1-novelai5-v5-appearance-editor-model-panel';
+const COMMAND_VERSION='games-city2-flower-panel-duel-roulette-marriage2-casino3-identity2-prank1-novelai5-v5-appearance-editor-model-panel-novel-test6';
 const json = (body,status=200)=>Response.json(body,{status});
 const privateReply = content=>({type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
 const help='**Aliceneko 德州扑克 · 虚拟筹码休闲版**\n使用 `/德州 创建` 开桌，点「加入」入座；独自测试用 `/德州 测试`。点「准备下一手」，所有参与真人准备后 5 秒自动发牌；人员变化会取消全部准备。\n入桌 2000 筹码，小盲 10 / 大盲 20；2～9 人；每次行动 60 秒。\n「我的手牌」仅自己可见。加注填的是**本轮总下注**，支持最小、半池、满池快捷档位。全下与关桌需要确认。\n超时能过牌则过牌，否则弃牌；连续 2 次超时会在本手结束后暂离，保留筹码；在牌桌管理恢复参与。全下自动处理边池和平局分池。\n筹码归零后可在手牌结束时免费补充；离桌清空该桌筹码；游玩中可预约本手结束后离桌，并随时取消。\n桌主可添加/移除电脑陪练，电脑只看自己的底牌和公共牌，自动行动。\n桌主或管理员可关闭牌桌，未完成手牌下注退回。\n未发牌空闲 5 分钟、结算后空闲 10 分钟自动关桌，提前 1 分钟提醒；刷新和查看手牌不延长计时。\n游玩中 10 分钟无人有效操作且仍可行动真人均已超时时，取消本手并退回下注。\n等待发牌或结算时，桌主 2 分钟未交互，其他已入座真人可接管。只供娱乐，无充值或兑换。';
@@ -544,6 +548,23 @@ async function handle(request,env,ctx){
   if(i?.type===1)return json({type:1});
   if(i?.application_id!==env.DISCORD_APPLICATION_ID)return new Response('Wrong application',{status:403});
   if(![2,3,5].includes(i.type)||!/^\d+$/.test(i.channel_id||'')||!/^\d+$/.test(i.guild_id||''))return json(privateReply('请在服务器文字频道内使用。'));
+  if(i.type===3&&i.data?.custom_id?.startsWith('novel-public:')){
+    if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
+    ctx.waitUntil(handleNovelPublicInteraction(env,i).then(({flags,...data})=>patchImageCommand(env,i,data)).catch(()=>console.warn('novel_public_entry_failed')));
+    return json({type:5,data:{flags:64}});
+  }
+  if(isNovelPanelInteraction(i)){
+    if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
+    const modal=novelPanelModalResponse(env,i);if(modal)return json(modal);
+    const update=!!(Number(i.message?.flags)&64)&&[3,5].includes(i.type);
+    ctx.waitUntil(handleNovelPanelInteraction(env,i).then(({flags,...data})=>patchImageCommand(env,i,data)).catch(()=>console.warn('novel_panel_failed')));
+    return json(update?{type:6}:{type:5,data:{flags:64}});
+  }
+  if(i.type===3&&i.data?.custom_id?.startsWith('novel-branch:')){
+    if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
+    ctx.waitUntil(handleNovelBranchButton(env,i).then(({data:{flags,...data}})=>patchImageCommand(env,i,data)).catch(()=>console.warn('novel_branch_vote_failed')));
+    return json({type:5,data:{flags:64}});
+  }
   if(i.type===3&&i.data?.custom_id?.startsWith('chat-retry:')){
     let retry;
     try{retry=chatRetryRequest(i);}catch(error){return json(privateReply(error.message));}
@@ -598,6 +619,16 @@ async function handle(request,env,ctx){
   }
   if(i.type===2&&i.data?.name==='ai'){
     const group=i.data.options?.[0],action=group?.options?.[0];
+    if(group?.name==='小说'){
+      if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
+      ctx.waitUntil((async()=>{
+        const reply=await handleAiCommand(env,i);
+        const {flags,...data}=reply.data; // Ephemeral state is already set by the deferred response.
+        const response=await fetch(`https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${encodeURIComponent(i.token)}/messages/@original`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(10000)});
+        if(!response.ok)console.warn('novel_command_notice_failed',{status:response.status});
+      })().catch(()=>console.warn('novel_command_failed')));
+      return json({type:5,data:{flags:64}});
+    }
     if(group?.name==='生图'&&action?.name==='额度'){
       if(!i.member?.user?.id||!i.token)return json(privateReply('请在服务器内使用。'));
       ctx.waitUntil(finishImageCommand(env,i).catch(()=>console.warn('image_quota_notice_failed')));
@@ -621,7 +652,7 @@ export default {
     const headers=new Headers(response.headers);for(const [key,value]of Object.entries({'Cache-Control':asset?response.headers.get('Cache-Control'):'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'}))headers.set(key,value);
     return new Response(response.body,{status:response.status,headers});
   },
-  async scheduled(event,env,ctx){ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('ugc-global-catalog-v1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'ugcCatalogBootstrap'})}).then(async r=>{const d=await r.json();if(d.error)console.warn('ugc_catalog_backfill_pending');}).catch(()=>console.warn('ugc_catalog_backfill_pending')));ctx.waitUntil(runWritingJob(env).catch(e=>console.warn('writing_job_failed',{reason:e.name})));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-emojis')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'appEmojis'})}));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-registration-city1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'register'})}));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-discord-gateway')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'gatewayEnsure',expectedChatConfig:{baseUrl:env.GEMINI_API_BASE_URL||'',model:env.GEMINI_MODEL||'',persona:[env.GEMINI_PERSONA,env.GEMINI_PERSONA_CONT].filter(v=>v!=null).join('')}})}));}
+  async scheduled(event,env,ctx){ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('ugc-global-catalog-v1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'ugcCatalogBootstrap'})}).then(async r=>{const d=await r.json();if(d.error)console.warn('ugc_catalog_backfill_pending');}).catch(()=>console.warn('ugc_catalog_backfill_pending')));ctx.waitUntil(runWritingJob(env).catch(e=>console.warn('writing_job_failed',{reason:e.name})));ctx.waitUntil(runNovelDailyTick(env).catch(e=>console.warn('novel_daily_tick_failed',{reason:e.name})));ctx.waitUntil(runManagedForumTick(env).then(r=>{if(r.error)console.warn('novel_forum_maintenance',{status:r.status,error:r.error});}).catch(e=>console.warn('novel_forum_maintenance_failed',{reason:e.name})));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-emojis')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'appEmojis'})}));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-registration-city1')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'register'})}));ctx.waitUntil(env.TABLES.get(env.TABLES.idFromName('system-discord-gateway')).fetch('https://internal',{method:'POST',body:JSON.stringify({op:'gatewayEnsure',expectedChatConfig:{baseUrl:env.GEMINI_API_BASE_URL||'',model:env.GEMINI_MODEL||'',persona:[env.GEMINI_PERSONA,env.GEMINI_PERSONA_CONT].filter(v=>v!=null).join('')}})}));}
 };
 
 

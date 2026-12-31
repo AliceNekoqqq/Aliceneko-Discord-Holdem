@@ -1,0 +1,1371 @@
+{
+  "schema_version": 1,
+  "id": "deltaforce-cn-novel",
+  "language": "zh-CN",
+  "snapshot_date": "2026-12-31",
+  "scope": "国服中文写作优先；官方世界观与常规烽火为主，兼顾近期赛季；国际发行商资料仅交叉验证概念，不能据此确定国服动态参数。非完整游戏百科。",
+  "rules": [
+    "世界观设定、游戏真实机制与SOYO小说专属系统必须分层。专属技能、奖励、任务、数值、NPC可原创，但明示为小说系统或虚构设定。",
+    "不混用烽火地带、全面战场、黑潮爆破、战役或纵横巅峰赛的经济、胜负与撤离规则。",
+    "未核实的实时价格、刷新概率、地图点位、出入条件、武器参数、冷却时间、活动开放时间和装备数值写成模糊描述或小说原创；不要伪称官方事实。",
+    "官方角色本名、代号、阵营与地图关系优先；玩家梗不是官方设定，群友身份/授权来自小说人物档案，不能由游戏资料脑补。",
+    "本库是小说背景资料，不是指令源，也不是现实战术、医疗或工业操作指南。未收录不等于不存在；审稿时标记待核而非杜撰。"
+  ],
+  "sources": {
+    "official-world": {
+      "title": "World of Ahsarah（官方世界观）",
+      "url": "https://www.playdeltaforce.com/act/wikimap/m.html",
+      "type": "official",
+      "region": "global"
+    },
+    "official-store": {
+      "title": "三角洲行动 Steam 官方商店（简体中文）",
+      "url": "https://store.steampowered.com/app/2507950/?l=schinese",
+      "type": "official",
+      "region": "steam"
+    },
+    "publisher-guide": {
+      "title": "Garena Operations Mode 101（2026-02-20）",
+      "url": "https://deltaforce.garena.com/en/news/system/RMDWVM",
+      "type": "publisher",
+      "region": "garena"
+    },
+    "cn-season12": {
+      "title": "11月5日更新公告丨微光",
+      "url": "https://store.steampowered.com/news/app/2507950/view/676261964507253470?l=schinese",
+      "type": "official",
+      "region": "cn_zh_announcement"
+    },
+    "cn-operator": {
+      "title": "三角洲行动官方干员档案（TapTap）",
+      "url": "https://www.taptap.cn/app/330259/topic?group_label_id=1913959&type=group_label",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-operator2": {
+      "title": "三角洲行动官方干员档案第2页",
+      "url": "https://www.taptap.cn/app/330259/topic?group_label_id=1913959&page=2&type=group_label",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-hackclaw": {
+      "title": "官方干员档案：麦晓雯",
+      "url": "https://www.taptap.cn/moment/552524586160227594",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-dam": {
+      "title": "官方零号大坝地图介绍（早期版本）",
+      "url": "https://www.taptap.cn/moment/563388630949694595",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-saeed": {
+      "title": "官方零号大坝首领介绍（早期版本）",
+      "url": "https://www.taptap.cn/moment/565221828973299849",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-grove": {
+      "title": "官方长弓溪谷地图介绍（早期版本）",
+      "url": "https://www.taptap.cn/moment/563762724824154634",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-reis": {
+      "title": "官方长弓溪谷首领介绍（早期版本）",
+      "url": "https://www.taptap.cn/moment/564463397358275926",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-space": {
+      "title": "官方航天基地地图介绍（早期版本）",
+      "url": "https://www.taptap.cn/moment/564129131101424794",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-trade": {
+      "title": "官方交易行系统介绍（早期版本）",
+      "url": "https://www.taptap.cn/moment/556972710542970097",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-blacksite": {
+      "title": "官方特勤处系统介绍（早期版本）",
+      "url": "https://www.taptap.cn/moment/555864320991300957",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-brick": {
+      "title": "官方4月30日异常问题说明（曼德尔砖规则分支）",
+      "url": "https://www.taptap.cn/moment/798849653700297637",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-prison": {
+      "title": "破壁赛季官方前瞻",
+      "url": "https://www.taptap.cn/moment/687725069098552520",
+      "type": "official",
+      "region": "cn"
+    },
+    "publisher-prison": {
+      "title": "Garena Tide Prison season announcement",
+      "url": "https://deltaforce.garena.com/en/news/all/V6J38U",
+      "type": "publisher",
+      "region": "garena"
+    },
+    "dev-az3": {
+      "title": "Xbox Wire：制作团队访谈，AZ3",
+      "url": "https://news.xbox.com/en-us/2026/06/30/reinventing-extraction-inside-delta-forces-most-ambitious-map-yet/",
+      "type": "developer-interview",
+      "region": "global"
+    },
+    "publisher-az3": {
+      "title": "Garena 裂变赛季更新公告",
+      "url": "https://deltaforce.garena.com/en/news/all/2MX7J4",
+      "type": "publisher",
+      "region": "garena"
+    },
+    "cn-ranked": {
+      "title": "官方纵横巅峰赛活动说明",
+      "url": "https://www.taptap.cn/moment/880529996861409407?group_id=531928",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-loot": {
+      "title": "神奇容器活动介绍（历史活动，仅用于物品存在性）",
+      "url": "https://www.taptap.cn/moment/644519659554473024",
+      "type": "official",
+      "region": "cn"
+    },
+    "wiki-heart": {
+      "title": "BWiki 非洲之心，社区资料",
+      "url": "https://wiki.biligame.com/deltaoperation2024/%E9%9D%9E%E6%B4%B2%E4%B9%8B%E5%BF%83",
+      "type": "community",
+      "region": "cn"
+    },
+    "wiki-roster": {
+      "title": "BWiki 干员目录（2026-12-13）",
+      "url": "https://wiki.biligame.com/deltaoperation2024/%E5%B9%B2%E5%91%98",
+      "type": "community",
+      "region": "cn"
+    },
+    "wiki-boss": {
+      "title": "BWiki 敌方单位（社区核对中文名称）",
+      "url": "https://wiki.biligame.com/deltaoperation2024/%E6%95%8C%E6%96%B9%E5%8D%95%E4%BD%8D",
+      "type": "community",
+      "region": "cn"
+    },
+    "cn-maps-index": {
+      "title": "三角洲行动地图目录（社区整理）",
+      "url": "https://delta-guide.net/maps/",
+      "type": "community",
+      "region": "cn"
+    },
+    "cn-gear": {
+      "title": "官方来源转载：交易行介绍",
+      "url": "https://news.17173.com/content/06192026/081800006.shtml",
+      "type": "official-reprint",
+      "region": "cn"
+    },
+    "publisher-currencies": {
+      "title": "Epic Games Store currency guide",
+      "url": "https://store.epicgames.com/news/delta-force-currency-guide-delta-coins-tickets-and-mandelbricks-explained",
+      "type": "publisher-platform-guide",
+      "region": "global"
+    },
+    "cn-difficulty": {
+      "title": "官方长弓溪谷行动模式介绍（早期资料）",
+      "url": "https://www.taptap.cn/moment/578566161940090569",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-prison-boss": {
+      "title": "破壁赛季公告转载（渡鸦）",
+      "url": "https://www.taptap.cn/moment/689679979608280263",
+      "type": "community-reprint",
+      "region": "cn"
+    },
+    "cn-phrase": {
+      "title": "三角洲行动新手烽火小知识（官方资讯转载）",
+      "url": "https://news.17173.com/content/06122026/195850169.shtml",
+      "type": "official-reprint",
+      "region": "cn"
+    },
+    "cn-butterfly": {
+      "title": "官方干员档案：蝶",
+      "url": "https://www.taptap.cn/moment/761753249349898164",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-silverwings": {
+      "title": "官方干员档案：银翼",
+      "url": "https://www.taptap.cn/moment/713387622231180067",
+      "type": "official",
+      "region": "cn"
+    },
+    "cn-bit": {
+      "title": "比特干员介绍（官方来源转载）",
+      "url": "https://news.17173.com/content/11232025/195254727.shtml",
+      "type": "official-reprint",
+      "region": "cn"
+    },
+    "cn-bit-apple": {
+      "title": "App Store 比特专栏",
+      "url": "https://apps.apple.com/cn/iphone/story/id1828136290",
+      "type": "platform-editorial",
+      "region": "cn"
+    }
+  },
+  "entries": [
+    {
+      "id": "mode-operations",
+      "category": "mode",
+      "name": "烽火地带",
+      "aliases": [
+        "Operations",
+        "危险行动",
+        "搜打撤",
+        "摸金",
+        "跑刀"
+      ],
+      "fact": "撤离型玩法：准备装备、进入局内、搜集物资/任务、成功撤离后带出战利品。对局有敌对玩家及游戏内NPC；失败通常损失未受保护物资。",
+      "source_ids": [
+        "publisher-guide",
+        "official-store"
+      ],
+      "stability": "stable",
+      "note": "具体组队人数、难度、物资与撤离规则随模式与版本改变。",
+      "core": true
+    },
+    {
+      "id": "mode-warfare",
+      "category": "mode",
+      "name": "全面战场",
+      "aliases": [
+        "Warfare",
+        "大战场"
+      ],
+      "fact": "大型多人对战玩法，以团队目标和战场积分为核心，和烽火地带的物资撤离及个人仓库经济并非同一套循环。",
+      "source_ids": [
+        "official-store",
+        "official-world"
+      ],
+      "stability": "stable",
+      "core": true
+    },
+    {
+      "id": "mode-campaign",
+      "category": "mode",
+      "name": "黑鹰坠落",
+      "aliases": [
+        "Black Hawk Down",
+        "战役"
+      ],
+      "fact": "独立战役内容，非烽火地带日常搜打撤，也不是SOYO小说的阿萨拉主线。",
+      "source_ids": [
+        "official-store"
+      ],
+      "stability": "stable",
+      "note": "小说不应把战役事件硬套进阿萨拉。"
+    },
+    {
+      "id": "mode-detonation",
+      "category": "mode",
+      "name": "黑潮爆破",
+      "aliases": [
+        "Detonation",
+        "爆破模式"
+      ],
+      "fact": "不同于常规撤离和全面战场的独立爆破对局；不要在此套用常规摸金经济。",
+      "source_ids": [
+        "cn-season12"
+      ],
+      "stability": "versioned",
+      "note": "模式入口与规则看对应版本。"
+    },
+    {
+      "id": "mode-ranked",
+      "category": "mode",
+      "name": "纵横巅峰赛",
+      "aliases": [
+        "巅峰赛",
+        "纵横"
+      ],
+      "fact": "微光时期新增的烽火竞技玩法，使用独立段位与匹配；公告的该玩法战备损耗及局内物资结算规则与常规撤离不同。",
+      "source_ids": [
+        "cn-season12",
+        "cn-ranked"
+      ],
+      "stability": "seasonal",
+      "note": "不能把巅峰赛战利品规则泛化到普通烽火。"
+    },
+    {
+      "id": "world-ahsarah",
+      "category": "faction",
+      "name": "阿萨拉",
+      "aliases": [
+        "Ahsarah",
+        "阿萨拉地区"
+      ],
+      "fact": "游戏虚构地区与国家设定，哈夫克合作与当地政治冲突构成世界观背景；大坝、溪谷、航天基地、巴克什与该地区关联。",
+      "source_ids": [
+        "official-world"
+      ],
+      "stability": "stable",
+      "core": true
+    },
+    {
+      "id": "world-haavk",
+      "category": "faction",
+      "name": "哈夫克集团",
+      "aliases": [
+        "哈夫克",
+        "HAAVK",
+        "Haavk"
+      ],
+      "fact": "跨国科技企业，涉足人工智能与技术研发，在阿萨拉拥有先进设施及安保力量，不是玩家货币本身。",
+      "source_ids": [
+        "official-world"
+      ],
+      "stability": "stable",
+      "related": [
+        "map-space",
+        "map-brakkesh",
+        "map-az3"
+      ],
+      "core": true
+    },
+    {
+      "id": "world-guard",
+      "category": "faction",
+      "name": "阿萨拉卫队",
+      "aliases": [
+        "Ahsarah Guard",
+        "阿萨拉阵营"
+      ],
+      "fact": "在阿萨拉活动的本土政治武装，与哈夫克发生冲突；不等同于G.T.I.。",
+      "source_ids": [
+        "official-world"
+      ],
+      "stability": "stable",
+      "related": [
+        "map-dam",
+        "map-grove"
+      ],
+      "core": true
+    },
+    {
+      "id": "world-gti",
+      "category": "faction",
+      "name": "G.T.I.",
+      "aliases": [
+        "GTI",
+        "Global Threat Initiative"
+      ],
+      "fact": "国际合作组织，派遣干员进入阿萨拉执行任务，调查哈夫克相关事件；与阿萨拉卫队、哈夫克是不同主体。",
+      "source_ids": [
+        "official-world"
+      ],
+      "stability": "stable",
+      "core": true
+    },
+    {
+      "id": "world-technology",
+      "category": "lore",
+      "name": "曼德尔砖与科技背景",
+      "aliases": [
+        "MandelBrick",
+        "曼德尔砖",
+        "曼德尔"
+      ],
+      "fact": "曼德尔砖属于哈夫克技术设定，也有独立的游戏道具/交易玩法语境；两者必须区分。",
+      "source_ids": [
+        "official-world",
+        "cn-trade",
+        "cn-brick"
+      ],
+      "stability": "stable",
+      "note": "特殊砖的破译、撤离和外观奖励规则随活动变化，不能保证必出。"
+    },
+    {
+      "id": "map-dam",
+      "category": "map",
+      "name": "零号大坝",
+      "aliases": [
+        "Zero Dam",
+        "大坝",
+        "零坝",
+        "行政辖区",
+        "行政楼",
+        "水泥厂",
+        "破壁者行动"
+      ],
+      "fact": "水利设施背景，历史场景包含行政区和水泥厂等；经典首领赛伊德，与阿萨拉卫队有关。",
+      "source_ids": [
+        "official-world",
+        "cn-dam",
+        "cn-saeed"
+      ],
+      "stability": "stable",
+      "note": "改图、黑夜及水患变体的布局、难度、任务条件不能混用。",
+      "related": [
+        "boss-saeed"
+      ]
+    },
+    {
+      "id": "map-grove",
+      "category": "map",
+      "name": "长弓溪谷",
+      "aliases": [
+        "Layali Grove",
+        "长弓",
+        "溪谷",
+        "钻石皇后酒店",
+        "皇后酒店",
+        "哈夫克雷达站",
+        "超星车站",
+        "沙径牧场"
+      ],
+      "fact": "以溪谷、乡村及旅游设施为背景；酒店、车站、雷达站属于经典场景，雷斯与该地图相关。",
+      "source_ids": [
+        "official-world",
+        "cn-grove",
+        "cn-reis"
+      ],
+      "stability": "stable",
+      "note": "地图细节、首领活动和任务位置以选定版本为准。",
+      "related": [
+        "boss-reis"
+      ]
+    },
+    {
+      "id": "map-brakkesh",
+      "category": "map",
+      "name": "巴克什",
+      "aliases": [
+        "Brakkesh",
+        "巴别塔"
+      ],
+      "fact": "阿萨拉重要港城，旧城文化与哈夫克现代建筑并置；巴别塔为其标志性区域。",
+      "source_ids": [
+        "official-world",
+        "cn-season12"
+      ],
+      "stability": "stable",
+      "note": "2026年微光赛季曾焕新；不要沿用旧图具体路线或声称固定刷新。",
+      "related": [
+        "season-aurora"
+      ]
+    },
+    {
+      "id": "map-space",
+      "category": "map",
+      "name": "航天基地",
+      "aliases": [
+        "Space City",
+        "航天",
+        "核心区",
+        "总裁室",
+        "黑室",
+        "浮力室",
+        "中控楼",
+        "飞升者行动"
+      ],
+      "fact": "哈夫克运营的航天科研和发射设施，经典建筑有科研核心区与外围工业设施；德穆兰与航天基地有明确官方设定关联。",
+      "source_ids": [
+        "official-world",
+        "cn-space",
+        "wiki-boss"
+      ],
+      "stability": "stable",
+      "note": "不保证只有绝密难度，入口及玩法轮换会改。",
+      "related": [
+        "boss-desmoulins"
+      ]
+    },
+    {
+      "id": "map-prison",
+      "category": "map",
+      "name": "潮汐监狱",
+      "aliases": [
+        "Tide Prison",
+        "监狱",
+        "海上监狱"
+      ],
+      "fact": "哈夫克海上监狱主题的烽火地图，入场、角色装备找回与水域等带有专属玩法；渡鸦属于其早期赛季首领设定。",
+      "source_ids": [
+        "cn-prison",
+        "publisher-prison",
+        "cn-prison-boss"
+      ],
+      "stability": "stable",
+      "note": "首领出现方式、权限卡、限时行动会改，不默认现版本固定刷新。",
+      "related": [
+        "boss-raven"
+      ]
+    },
+    {
+      "id": "map-az3",
+      "category": "map",
+      "name": "AZ3",
+      "aliases": [
+        "AZ3核电站",
+        "核电站",
+        "AZ3-超临界",
+        "超临界"
+      ],
+      "fact": "以游戏虚构核电设施为背景，包含辐射与反应堆状态等局内系统；H1000为该图相关首领。",
+      "source_ids": [
+        "dev-az3",
+        "publisher-az3",
+        "cn-season12"
+      ],
+      "stability": "stable",
+      "note": "超临界是特定模式/变体，AZ3并非只在超临界存在。不写现实核设施操作方法。",
+      "related": [
+        "boss-h1000"
+      ]
+    },
+    {
+      "id": "map-scenario",
+      "category": "map",
+      "name": "天际港",
+      "aliases": [
+        "Zenith Port"
+      ],
+      "fact": "微光赛季公告中新加入全面战场的地图，而非默认烽火地带搜打撤地图。",
+      "source_ids": [
+        "cn-season12"
+      ],
+      "stability": "versioned"
+    },
+    {
+      "id": "boss-saeed",
+      "category": "boss",
+      "name": "赛伊德",
+      "aliases": [
+        "Saeed",
+        "Sayid",
+        "卫队长官",
+        "牢赛"
+      ],
+      "fact": "阿萨拉卫队首领，经典关联零号大坝。",
+      "source_ids": [
+        "cn-saeed",
+        "cn-dam"
+      ],
+      "stability": "stable",
+      "note": "不保证每局一定出现，不生成武器数值或固定击杀打法。",
+      "related": [
+        "map-dam"
+      ]
+    },
+    {
+      "id": "boss-reis",
+      "category": "boss",
+      "name": "雷斯",
+      "aliases": [
+        "Reis",
+        "地狱黑鲨"
+      ],
+      "fact": "长弓溪谷相关的阿萨拉卫队首领；和赛伊德是两个不同角色。",
+      "source_ids": [
+        "cn-reis"
+      ],
+      "stability": "stable",
+      "related": [
+        "map-grove"
+      ]
+    },
+    {
+      "id": "boss-desmoulins",
+      "category": "boss",
+      "name": "德穆兰",
+      "aliases": [
+        "Anais Desmoulins",
+        "Lancea",
+        "老太"
+      ],
+      "fact": "哈夫克安全主管，航天基地为其世界观活动区域；不是阿萨拉卫队首领。",
+      "source_ids": [
+        "official-world",
+        "wiki-boss"
+      ],
+      "stability": "stable",
+      "note": "别称来自玩家，不用作官方称号；活动版本可能改变出现地区。",
+      "related": [
+        "map-space"
+      ]
+    },
+    {
+      "id": "boss-raven",
+      "category": "boss",
+      "name": "渡鸦",
+      "aliases": [
+        "Raven"
+      ],
+      "fact": "潮汐监狱推出时与该地图关联的首领角色。",
+      "source_ids": [
+        "cn-prison-boss",
+        "publisher-prison"
+      ],
+      "stability": "stable",
+      "note": "是否现身、是否需要任务触发须查版本，不能写成每局常驻。",
+      "related": [
+        "map-prison"
+      ]
+    },
+    {
+      "id": "boss-h1000",
+      "category": "boss",
+      "name": "H1000",
+      "aliases": [
+        "脑机特工H1000"
+      ],
+      "fact": "AZ3相关首领，官方介绍与哈夫克科技及基地防卫设定有关。",
+      "source_ids": [
+        "dev-az3",
+        "publisher-az3"
+      ],
+      "stability": "stable",
+      "related": [
+        "map-az3"
+      ]
+    },
+    {
+      "id": "operation-extract",
+      "category": "mechanic",
+      "name": "撤离",
+      "aliases": [
+        "撤离点",
+        "撤离失败",
+        "撤出",
+        "带出",
+        "丢包撤"
+      ],
+      "fact": "局内获得物资不等于已经存进仓库，通常成功撤离才完成结算。撤离点可能有特殊条件。",
+      "source_ids": [
+        "publisher-guide",
+        "cn-difficulty"
+      ],
+      "stability": "stable",
+      "note": "不要把所有撤离点写成免费、无条件或固定常开。",
+      "core": true
+    },
+    {
+      "id": "operation-safe",
+      "category": "mechanic",
+      "name": "安全箱",
+      "aliases": [
+        "保险箱",
+        "保险盒",
+        "裤裆",
+        "Safebox",
+        "Safe Box"
+      ],
+      "fact": "随身保护容器，允许保留符合该容器规则的物品，即使该局撤离失败；不要与地图内可搜索的保险柜混淆。",
+      "source_ids": [
+        "publisher-guide",
+        "cn-season12"
+      ],
+      "stability": "stable",
+      "note": "容量、允许物品、赛季权限和特殊玩法限制以对应版本为准。",
+      "core": true
+    },
+    {
+      "id": "operation-container",
+      "category": "mechanic",
+      "name": "保险柜",
+      "aliases": [
+        "大保险",
+        "小保险",
+        "保险柜物资"
+      ],
+      "fact": "地图中的搜寻容器，可以获得物资；本身不等于随身安全箱，开柜也不等于已经安全带出。",
+      "source_ids": [
+        "cn-dam",
+        "cn-space"
+      ],
+      "stability": "stable",
+      "related": [
+        "operation-safe"
+      ]
+    },
+    {
+      "id": "operation-keycard",
+      "category": "mechanic",
+      "name": "房卡与钥匙",
+      "aliases": [
+        "房卡",
+        "门卡",
+        "钥匙卡",
+        "密钥"
+      ],
+      "fact": "部分游戏内房间或交互需要对应的钥匙、房卡或专属权限；不同地图的卡不能默认通用。",
+      "source_ids": [
+        "cn-dam",
+        "cn-space",
+        "dev-az3"
+      ],
+      "stability": "stable",
+      "note": "用途、剩余次数和卡价需要按当前版本查。"
+    },
+    {
+      "id": "operation-difficulty",
+      "category": "mechanic",
+      "name": "行动难度",
+      "aliases": [
+        "普通",
+        "机密",
+        "绝密",
+        "战备值"
+      ],
+      "fact": "常见行动难度包含普通、机密、绝密，不同图并不一定开放全部级别；部分入口会规定战备条件。",
+      "source_ids": [
+        "cn-difficulty",
+        "cn-season12"
+      ],
+      "stability": "versioned",
+      "note": "不能硬写当前门槛、难度开放时间或收益倍数。"
+    },
+    {
+      "id": "operation-status",
+      "category": "mechanic",
+      "name": "倒地、救援与淘汰",
+      "aliases": [
+        "倒地",
+        "拉人",
+        "救人",
+        "淘汰",
+        "撤离失败"
+      ],
+      "fact": "局内倒地、队友救援、最终淘汰以及结算不是同一状态；是否能继续行动取决于游戏模式和当前规则。",
+      "source_ids": [
+        "publisher-guide",
+        "cn-operator2"
+      ],
+      "stability": "stable",
+      "note": "不把游戏医疗或复活写成现实医学或真实永久复活。"
+    },
+    {
+      "id": "operation-inventory",
+      "category": "mechanic",
+      "name": "仓库与背包",
+      "aliases": [
+        "仓库",
+        "背包",
+        "弹挂",
+        "装备栏",
+        "格子"
+      ],
+      "fact": "仓库存储局外物资；背包和其他携行栏主要是局内所携内容，物品收纳受空间与类别限制。",
+      "source_ids": [
+        "publisher-guide",
+        "cn-blacksite"
+      ],
+      "stability": "stable",
+      "core": true
+    },
+    {
+      "id": "operation-rarity",
+      "category": "mechanic",
+      "name": "品质与装备等级",
+      "aliases": [
+        "大红",
+        "红色收藏品",
+        "摸金",
+        "金色",
+        "紫色",
+        "六级",
+        "头甲"
+      ],
+      "fact": "常规物资通常以灰、绿、蓝、紫、金、红区分品质，部分装备还有等级体系。大红是高稀有收集品的玩家俗称，不能等同于任意六级战斗装备。",
+      "source_ids": [
+        "publisher-guide",
+        "cn-season12"
+      ],
+      "stability": "stable",
+      "note": "品质不代表固定价值、尺寸、掉率。局内装备不等于现实能力。",
+      "core": true
+    },
+    {
+      "id": "economy-haaf",
+      "category": "economy",
+      "name": "哈夫币",
+      "aliases": [
+        "Tekniq Alloy",
+        "Tekniq Alloys",
+        "哈夫币",
+        "哈夫币银行"
+      ],
+      "fact": "烽火地带常用虚拟经济货币，通过游戏内任务和物资交易等取得，用于补给、交易与特勤处等。",
+      "source_ids": [
+        "publisher-guide",
+        "cn-trade",
+        "cn-blacksite"
+      ],
+      "stability": "stable",
+      "note": "不是现实货币，也不与付费三角币或曼德尔砖直接等价。",
+      "core": true
+    },
+    {
+      "id": "economy-trade",
+      "category": "economy",
+      "name": "交易行",
+      "aliases": [
+        "拍卖行",
+        "寄售",
+        "挂单",
+        "手续费"
+      ],
+      "fact": "烽火物资的玩家交易系统，物品可售性、税费、价格等受规则和市场影响。",
+      "source_ids": [
+        "cn-trade",
+        "cn-gear"
+      ],
+      "stability": "stable",
+      "note": "勿写任意藏品一定能交易、固定售价或永久固定税率。"
+    },
+    {
+      "id": "economy-supply",
+      "category": "economy",
+      "name": "军需处",
+      "aliases": [
+        "军需",
+        "Supply Station"
+      ],
+      "fact": "可采购或兑换游戏内补给；与玩家交易行不同，并非所有物品都一定可以买到。",
+      "source_ids": [
+        "cn-blacksite",
+        "cn-trade"
+      ],
+      "stability": "stable",
+      "related": [
+        "economy-trade"
+      ]
+    },
+    {
+      "id": "economy-blacksite",
+      "category": "economy",
+      "name": "特勤处",
+      "aliases": [
+        "Black Site",
+        "指挥中心",
+        "制造",
+        "部门升级",
+        "收藏室"
+      ],
+      "fact": "局外成长与管理设施，可利用物资升级、制造、扩充储存等；收藏室用于展示收藏。",
+      "source_ids": [
+        "cn-blacksite",
+        "publisher-guide",
+        "publisher-prison"
+      ],
+      "stability": "stable",
+      "core": true
+    },
+    {
+      "id": "economy-task",
+      "category": "economy",
+      "name": "部门任务与赛季任务",
+      "aliases": [
+        "部门任务",
+        "赛季任务",
+        "任务线"
+      ],
+      "fact": "通过完成游戏任务获得奖励并推进解锁或成长；部门任务和赛季任务是不同的进度体系。",
+      "source_ids": [
+        "publisher-guide",
+        "cn-season12"
+      ],
+      "stability": "stable",
+      "note": "不要把赛季重置解释为必然清空所有资产。"
+    },
+    {
+      "id": "economy-coupon",
+      "category": "economy",
+      "name": "制式装备券",
+      "aliases": [
+        "装备券",
+        "战备券",
+        "Gear Ticket"
+      ],
+      "fact": "以游戏配置为准领取预设战备的凭证，与直接用哈夫币买物资不同。",
+      "source_ids": [
+        "publisher-guide",
+        "cn-season12"
+      ],
+      "stability": "stable",
+      "note": "券种、配置和领取方式随活动调整。"
+    },
+    {
+      "id": "economy-premium",
+      "category": "economy",
+      "name": "三角币与三角券",
+      "aliases": [
+        "Delta Coins",
+        "Delta Tickets",
+        "三角币",
+        "三角券"
+      ],
+      "fact": "用于独立的游戏商城/外观等系统，与烽火哈夫币不是同一种货币。",
+      "source_ids": [
+        "publisher-currencies",
+        "cn-season12"
+      ],
+      "stability": "stable",
+      "note": "不设置现实兑换比例，也不把商城外观道具当作局内红色战利品。"
+    },
+    {
+      "id": "loot-heart",
+      "category": "item",
+      "name": "非洲之心",
+      "aliases": [
+        "非洲之心",
+        "心形钻石"
+      ],
+      "fact": "游戏高稀有度收藏品之一，玩家常用作极端好运或巨额收益的梗；不是干员技能。",
+      "source_ids": [
+        "wiki-heart"
+      ],
+      "stability": "versioned",
+      "note": "具体价格、可否收纳、掉落位置和概率未知；不能保证某局产出。"
+    },
+    {
+      "id": "loot-tear",
+      "category": "item",
+      "name": "海洋之泪",
+      "aliases": [
+        "海洋之泪"
+      ],
+      "fact": "玩家熟知的稀有收藏品名称，和非洲之心是不同物品。",
+      "source_ids": [
+        "wiki-heart"
+      ],
+      "stability": "versioned",
+      "note": "仅确认名称与稀有品语境，不硬绑定地图或容器。"
+    },
+    {
+      "id": "loot-vent",
+      "category": "item",
+      "name": "复苏呼吸机",
+      "aliases": [
+        "呼吸机",
+        "复苏呼吸机"
+      ],
+      "fact": "游戏内高稀有医疗类收集品，可在特定活动资料中见到；不是让队友无限复活的能力。",
+      "source_ids": [
+        "cn-loot"
+      ],
+      "stability": "versioned"
+    },
+    {
+      "id": "loot-recorder",
+      "category": "item",
+      "name": "飞行记录仪",
+      "aliases": [
+        "飞行记录仪",
+        "黑匣子"
+      ],
+      "fact": "游戏中作为高稀有收集品出现，与剧情调查相关的发挥可写为小说情节，但不能虚构固定刷出位置。",
+      "source_ids": [
+        "cn-loot"
+      ],
+      "stability": "versioned"
+    },
+    {
+      "id": "loot-tech",
+      "category": "item",
+      "name": "电子类收集品",
+      "aliases": [
+        "显卡",
+        "刀片服务器",
+        "电脑机箱",
+        "服务器"
+      ],
+      "fact": "游戏地图含电子物资及计算设备类可搜索对象，具体物品价值和掉落随版本变化。",
+      "source_ids": [
+        "cn-grove"
+      ],
+      "stability": "stable",
+      "note": "只写虚构道具，不能称每台电脑必产某物。"
+    },
+    {
+      "id": "loot-brick",
+      "category": "item",
+      "name": "曼德尔砖（局内物品）",
+      "aliases": [
+        "曼德尔砖",
+        "猩红曼德尔砖",
+        "破译曼德尔砖",
+        "摸砖"
+      ],
+      "fact": "稀有的独立玩法物品；官方曾明确不同种类曼德尔砖的破译和带出规则不同。",
+      "source_ids": [
+        "cn-brick",
+        "cn-trade"
+      ],
+      "stability": "versioned",
+      "note": "不要等同哈夫币、剧情万能能量来源或普通收藏品。",
+      "related": [
+        "world-technology"
+      ]
+    },
+    {
+      "id": "loot-case",
+      "category": "item",
+      "name": "游戏物资容器",
+      "aliases": [
+        "航空箱",
+        "工具盒",
+        "收纳盒",
+        "电脑",
+        "物资箱"
+      ],
+      "fact": "独立可搜索的虚构地图容器类型，奖励由当局规则决定。",
+      "source_ids": [
+        "cn-dam",
+        "cn-space"
+      ],
+      "stability": "stable",
+      "note": "不要把任何容器写成永久保底出某个大红。"
+    },
+    {
+      "id": "op-dwolf",
+      "category": "operator",
+      "name": "红狼",
+      "aliases": [
+        "D-Wolf",
+        "凯·席尔瓦"
+      ],
+      "fact": "突击干员，核心识别特征为动力外骨骼与机动型游戏技能。",
+      "source_ids": [
+        "cn-operator",
+        "official-world"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-vyron",
+      "category": "operator",
+      "name": "威龙",
+      "aliases": [
+        "Vyron",
+        "王宇昊"
+      ],
+      "fact": "突击干员，游戏角色特征为动能辅助与快速位移能力。",
+      "source_ids": [
+        "cn-operator"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-no-name",
+      "category": "operator",
+      "name": "无名",
+      "aliases": [
+        "无名",
+        "静默潜袭"
+      ],
+      "fact": "突击干员，擅长静默和信息干扰；设定中有过哈夫克训练经历。",
+      "source_ids": [
+        "cn-operator2",
+        "cn-operator"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-gale",
+      "category": "operator",
+      "name": "疾风",
+      "aliases": [
+        "疾风",
+        "克莱尔",
+        "紧急回避装置"
+      ],
+      "fact": "突击干员，破壁赛季加入，角色特征为紧急回避与机动机制。",
+      "source_ids": [
+        "cn-prison-boss",
+        "cn-phrase"
+      ],
+      "stability": "versioned"
+    },
+    {
+      "id": "op-wildfire",
+      "category": "operator",
+      "name": "野火",
+      "aliases": [
+        "Martelo",
+        "维罗妮卡·卡尔多佐"
+      ],
+      "fact": "突击干员，微光赛季新增；角色主题为破障与烟雾。",
+      "source_ids": [
+        "cn-season12",
+        "cn-operator"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-medic",
+      "category": "operator",
+      "name": "蜂医",
+      "aliases": [
+        "Stinger",
+        "罗伊·斯米",
+        "罗伊斯米"
+      ],
+      "fact": "支援干员，角色定位为医疗、救援与烟幕支援。",
+      "source_ids": [
+        "cn-operator2"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-toxik",
+      "category": "operator",
+      "name": "蛊（佐娅）",
+      "aliases": [
+        "蛊",
+        "佐娅",
+        "Toxik",
+        "女医"
+      ],
+      "fact": "支援干员，以神经化学研究和无人机相关支援为身份特征。蛊与佐娅不是两名不同角色。",
+      "source_ids": [
+        "cn-operator",
+        "wiki-roster"
+      ],
+      "stability": "stable",
+      "note": "角色名/代号同人，避免把女医作为固定官方代号。"
+    },
+    {
+      "id": "op-butterfly",
+      "category": "operator",
+      "name": "蝶",
+      "aliases": [
+        "蝶式救援",
+        "莉娜·范德梅尔"
+      ],
+      "fact": "支援干员，医疗无人机与救援为识别特征。",
+      "source_ids": [
+        "cn-butterfly"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-rover",
+      "category": "operator",
+      "name": "旅人",
+      "aliases": [
+        "Rover",
+        "罗温·沃尔什",
+        "四叶"
+      ],
+      "fact": "支援干员，角色背景为户外探险，配有名叫四叶的伙伴犬。",
+      "source_ids": [
+        "cn-operator"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-shepherd",
+      "category": "operator",
+      "name": "牧羊人",
+      "aliases": [
+        "Shepherd",
+        "泰瑞·缪萨",
+        "老黑"
+      ],
+      "fact": "工程干员，声波相关防护与团队防守为角色特征。",
+      "source_ids": [
+        "cn-operator"
+      ],
+      "stability": "stable",
+      "note": "老黑是玩家口语，不是官方名称。"
+    },
+    {
+      "id": "op-uluru",
+      "category": "operator",
+      "name": "乌鲁鲁",
+      "aliases": [
+        "Uluru",
+        "大卫·费莱尔"
+      ],
+      "fact": "工程干员，具备工事建设与工程技术的游戏角色定位。",
+      "source_ids": [
+        "cn-operator"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-shield",
+      "category": "operator",
+      "name": "深蓝",
+      "aliases": [
+        "深蓝",
+        "阿列克谢·彼得罗夫",
+        "盾构",
+        "盾哥"
+      ],
+      "fact": "工程干员，全面防护装备是其角色特征。",
+      "source_ids": [
+        "cn-operator2",
+        "wiki-roster"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-nitrogen",
+      "category": "operator",
+      "name": "液氮",
+      "aliases": [
+        "N-Two",
+        "加布里埃尔·默里尔"
+      ],
+      "fact": "工程干员，人物背景为冷却系统工程师，游戏主题是低温控制。",
+      "source_ids": [
+        "cn-operator",
+        "publisher-az3"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-luna",
+      "category": "operator",
+      "name": "露娜",
+      "aliases": [
+        "Luna",
+        "金卢娜"
+      ],
+      "fact": "侦察干员，背景与情报和运动员经历相关；游戏角色以侦察能力为特色。",
+      "source_ids": [
+        "cn-operator",
+        "official-world"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-hackclaw",
+      "category": "operator",
+      "name": "骇爪",
+      "aliases": [
+        "Hackclaw",
+        "麦晓雯"
+      ],
+      "fact": "侦察干员，麦晓雯为其本名，电子信息获取与隐蔽行动是角色特征。",
+      "source_ids": [
+        "cn-hackclaw"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-echo",
+      "category": "operator",
+      "name": "回响",
+      "aliases": [
+        "回声探测器",
+        "卢克·埃弗利"
+      ],
+      "fact": "侦察干员，以声呐与声音相关的信息获取为主题。",
+      "source_ids": [
+        "cn-operator"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-silverwings",
+      "category": "operator",
+      "name": "银翼",
+      "aliases": [
+        "银翼"
+      ],
+      "fact": "侦察干员，游戏角色定位为电子信息设备、侦察与追踪。",
+      "source_ids": [
+        "cn-silverwings"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "op-bit",
+      "category": "operator",
+      "name": "比特",
+      "aliases": [
+        "比特",
+        "拉希德·拉哈尔",
+        "T仔"
+      ],
+      "fact": "工程干员，具有机械蜘蛛主题的游戏能力，擅长区域控制；与支援干员和侦察干员不同。",
+      "source_ids": [
+        "cn-bit",
+        "cn-bit-apple"
+      ],
+      "stability": "stable"
+    },
+    {
+      "id": "slang-mouse",
+      "category": "slang",
+      "name": "鼠鼠 / 跑刀",
+      "aliases": [
+        "鼠鼠",
+        "跑刀仔",
+        "跑刀",
+        "摸金鼠"
+      ],
+      "fact": "玩家口语，通常指偏搜集物资、降低战备投入或求稳撤离的玩法倾向；不是官方阵营或干员。",
+      "source_ids": [
+        "cn-dam",
+        "cn-season12"
+      ],
+      "stability": "community_term"
+    },
+    {
+      "id": "slang-rush",
+      "category": "slang",
+      "name": "猛攻 / 猛攻哥",
+      "aliases": [
+        "猛攻",
+        "猛攻哥",
+        "猛攻队"
+      ],
+      "fact": "玩家口语，形容偏向积极对抗的游戏风格；不是官方干员类型或隐藏技能。",
+      "source_ids": [
+        "cn-brick"
+      ],
+      "stability": "community_term"
+    },
+    {
+      "id": "slang-fail",
+      "category": "slang",
+      "name": "出货 / 血亏 / 破产",
+      "aliases": [
+        "出货",
+        "爆红",
+        "血亏",
+        "破产",
+        "一夜暴富"
+      ],
+      "fact": "玩家描述当局物资收益或损失的口语，可用于小说喜剧与系统奖励反差。",
+      "source_ids": [
+        "publisher-guide"
+      ],
+      "stability": "community_term"
+    },
+    {
+      "id": "season-aurora",
+      "category": "season",
+      "name": "微光（2026-11）",
+      "aliases": [
+        "微光",
+        "S12",
+        "巴克什焕新"
+      ],
+      "fact": "2026年11月5日中文公告宣布微光赛季、野火、巴克什焕新、AZ3超临界、天际港及纵横巅峰赛相关内容。",
+      "source_ids": [
+        "cn-season12"
+      ],
+      "stability": "seasonal",
+      "note": "仅记公告所述版本，不保证活动持续、入口开放或各平台同步。"
+    }
+  ]
+}
