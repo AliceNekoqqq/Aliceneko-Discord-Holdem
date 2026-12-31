@@ -1,11 +1,11 @@
 // Developer-only private test UI; deliberately disabled unless a single test guild is configured.
-import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,listNovelRewards,readNovelWork} from './community-novel.mjs';
+import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,listNovelRewards,readNovelWork,initNovelSchema} from './community-novel.mjs';
 import {publishNovelChapter,resetRejectedPublication,initPublicationSchema,readNovelPublication} from './community-novel-forum.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
-import {applyNpc,confirmNpc,withdrawNpc,getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
+import {applyNpc,confirmNpc,withdrawNpc,getNpc} from './community-novel-cast.mjs';
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {readDailyStatus,dailySchedule} from './community-novel-daily.mjs';
-import {readEditorialStatus} from './community-novel-editorial.mjs';
+import {readEditorialStatus,parseEditorialReview} from './community-novel-editorial.mjs';
 import {readDailyPlan} from './community-novel-planning.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
 const str=(name,description,required=false,max_length=80)=>({type:3,name,description,required,max_length});
@@ -55,21 +55,34 @@ export function canParticipateNovel(env,i){
 }
 function pageText(text,page,header){
  // Use UTF-16 lengths (Discord limit) without splitting surrogate pairs.
- const pages=[];let part='';
- for(const ch of text){if(part.length+ch.length>1450){pages.push(part);part='';}part+=ch;}
- if(part||!pages.length)pages.push(part);
+ const pages=[];
+ for(let start=0;start<text.length;){let end=Math.min(start+1450,text.length);if(end<text.length&&/[\uD800-\uDBFF]/.test(text[end-1]))end--;pages.push(text.slice(start,end));start=end;}
+ if(!pages.length)pages.push('');
  if(!Number.isInteger(page)||page<1||page>pages.length)return reply('页码超出范围。共 '+pages.length+' 页。');
  return reply(header+'\n第 '+page+'/'+pages.length+' 页\n\n'+pages[page-1]);
+}
+// Single read-only snapshot: current chapter, pending draft, exact cast authorization and editorial result.
+// Initialized novels never issue DDL or a series of separate database calls merely to render a page.
+export async function readNovelReviewSnapshot(db,guild,id){
+ const query=()=>db.prepare(`SELECT w.chapter_no,w.pending_job,j.id AS job_id,j.status,j.draft,j.error,cj.version AS job_cast_version,COALESCE(cv.version,0) AS cast_version,rv.review_job_id,rj.status AS review_status,rj.draft AS review_draft FROM community_novels w LEFT JOIN ai_writing_jobs j ON j.id=w.pending_job LEFT JOIN community_novel_cast_jobs cj ON cj.job_id=j.id AND cj.guild_id=w.guild_id AND cj.novel_id=w.id LEFT JOIN community_novel_cast_versions cv ON cv.guild_id=w.guild_id AND cv.novel_id=w.id LEFT JOIN community_novel_reviews rv ON rv.source_job_id=j.id AND rv.guild_id=w.guild_id AND rv.novel_id=w.id LEFT JOIN ai_writing_jobs rj ON rj.id=rv.review_job_id WHERE w.guild_id=? AND w.id=?`).bind(guild,id).first();
+ let r;try{r=await query();}catch(e){if(!/no such table/i.test(String(e?.message||'')))throw e;if(/no such table:\s*community_novels\b/i.test(String(e.message)))return {initialized:false,job:null,editorial:null};await initNovelSchema(db);r=await query();}
+ if(!r)return {initialized:false,job:null,editorial:null};
+ if(!r.pending_job)return {initialized:true,job:null,editorial:null};
+ if(!r.job_id)throw Error('novel_job_missing');
+ let report=null;if(r.review_status==='draft'){try{report=parseEditorialReview(r.review_draft);}catch{}}
+ const editorial=r.review_job_id?{status:r.review_status||'unknown',report}:null;
+ return {initialized:true,job:{jobId:r.job_id,status:r.status,raw:r.draft,error:r.error,chapterNo:Number(r.chapter_no)+1,castCurrent:r.job_cast_version!=null&&Number(r.job_cast_version)===Number(r.cast_version)},editorial};
 }
 // Read and render the exact same pending job snapshot for slash commands and buttons.
 // No repeated schema initialization or re-reading the draft just to decide which buttons to show.
 export async function readNovelReviewPage(db,guild,id,page=1){
- let j;try{j=await readNovelDraft(db,guild,id);}catch(e){if(e?.message==='novel_not_found')return {reply:reply('作品尚未初始化，请先回到编辑控制台点击「初始化」。'),job:null,valid:false};throw e;}
+ const snapshot=await readNovelReviewSnapshot(db,guild,id),j=snapshot.job;
+ if(!snapshot.initialized)return {reply:reply('作品尚未初始化，请先回到编辑控制台点击「初始化」。'),job:null,valid:false};
  if(!j)return {reply:reply('没有待审核任务。'),job:null,valid:false};
  let p=null,valid=false;
  if(['draft','needs_revision'].includes(j.status)){
   try{p=parseChapter(j.raw);}catch{}
-  if(p&&p.chapter===j.chapterNo)valid=await isCastJobCurrent(db,guild,id,j.jobId);
+  if(p&&p.chapter===j.chapterNo)valid=j.castCurrent;
  }
  if(j.status==='needs_revision'){
   const header='任务：'+j.jobId+'\n模型输出达到上限，原稿已保存。'+(valid?'完整结构可恢复为待审稿件，无需重新生成。':'尚不能批准；原稿保留供核对，勿急于退回。');
@@ -77,7 +90,7 @@ export async function readNovelReviewPage(db,guild,id,page=1){
  }
  if(j.status!=='draft')return {reply:reply('任务：'+j.jobId+'\n状态：'+j.status+'\n'+(j.error?'错误类型：'+j.error+'\n':'')+'失败可退回。排队或请求中请勿重复生成。'),job:j,valid:false};
  if(!p)return {reply:pageText(j.raw,page,'草稿结构无效，不能通过。任务：'+j.jobId),job:j,valid:false};
- const editorial=await readEditorialStatus(db,guild,id,j.jobId);
+ const editorial=snapshot.editorial;
  const reviewText=editorial?'\n\n独立审稿：'+editorial.status+(editorial.report?'\n'+JSON.stringify(editorial.report,null,2):''):'\n\n尚无独立审稿报告。';
  return {reply:pageText('第 '+p.chapter+' 章 '+p.title+'\n\n'+p.body+'\n\n次章预告：'+p.preview+'\n\n待确认剧情档案：\n'+JSON.stringify(p.canon,null,2)+'\n\n本章系统奖励：\n'+JSON.stringify(p.reward_events,null,2)+'\n\n主线候选方向：\n'+p.branch_options.map((x,k)=>['A','B','C'][k]+' · '+x).join('\n')+reviewText,page,'审稿 · '+j.jobId+(!valid?' · 任务或授权已变化，不能批准':'')),job:j,valid};
 }
