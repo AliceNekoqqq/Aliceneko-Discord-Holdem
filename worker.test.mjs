@@ -910,3 +910,78 @@ test('signed Discord full manual-editor flow proceeds via actual Worker cron and
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_daily_runs').get().n,0);
  assert.equal(calls.length,3);sqlite.close();
 });
+
+
+test('signed private continuity UI and manual editor carry approved plan and atomic evidence without automatic publication',async t=>{
+ const U='123456789012345678',G='987654321098765432',C='234567890123456789',APP='345678901234567890';
+ const sqlite=new DatabaseSync(':memory:');let gate=null,requests=0,statements=0,insideBatch=false;
+ const db={prepare(sql){let args=[];const count=()=>{statements++;if(!insideBatch)requests++;};return {bind(...a){args=a;return this;},async first(){count();if(gate)await gate;return sqlite.prepare(sql).get(...args)||null;},async all(){count();return {results:sqlite.prepare(sql).all(...args)};},async run(){count();return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(stmts){requests++;insideBatch=true;sqlite.exec('BEGIN');try{const results=[];for(const stmt of stmts)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}finally{insideBatch=false;}}};
+ await createNovel(db,G,'soyo');
+ // Simulate deployment over the old database: no continuity tables yet, fresh binding identity.
+ sqlite.exec('DROP TABLE community_novel_long_outlines;DROP TABLE community_novel_clue_events;DROP TABLE community_novel_continuity_settings;DROP TABLE community_novel_outline_candidates');
+ const coldDb={...db};
+ const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const env={CHAT_DB:coldDb,DISCORD_APPLICATION_ID:APP,DISCORD_PUBLIC_KEY:Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('hex'),COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,DEVELOPER_DISCORD_USER_ID:U,COMMUNITY_NOVEL_DAILY_ENABLED:'0',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'0',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0',GEMINI_WRITER_API_KEY:'fixture-key',GEMINI_WRITER_BASE_URL:'https://fixture-model.test',GEMINI_WRITER_MODEL:'writer',GEMINI_NOVEL_PLAN_MODEL:'planner',GEMINI_NOVEL_REVIEW_MODEL:'reviewer',TABLES:{idFromName:s=>s,get:()=>({fetch:async()=>Response.json({})})}};
+ const line='苏幽璃发现未署名的徽章。',others=['门边留下了一条陌生记录。','墙上的时钟停止在同一个刻度。','背包内侧出现了不明符号。'];
+ const plan=JSON.stringify({arc:'服主失踪',chapters:[{chapter:1,goal:'建立服主身份',beats:['群友困惑','进入虚构系统任务'],hook:'奖励悬念'}]});
+ const raw=JSON.stringify({chapter:1,title:'失踪的服主',body:line+others.join('')+'苏幽璃的虚构任务开始。'.repeat(220),canon:{summary:'测试',world:[],cast:[],threads:[]},preview:'下一章',reward_events:[],branch_options:['选项一测试','选项二测试','选项三测试'],foreshadowing_events:[{op:'introduce',label:'无名徽章',question:'来自何处？',evidence:line},...others.map((e,i)=>({op:'introduce',label:'独立线索'+(i+2),question:'这一异常如何解释？',evidence:e}))]});
+ const review=JSON.stringify({verdict:'human',checks:{continuity:true,characters:true,consent:true,decisions:true,prose:true,canon:true,preview:true},issues:[],risk_flags:['需要编辑确认剧情反差']});
+ const calls=[],patched=[],budget=[];
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(String(url).startsWith('https://discord.com/api/v10/webhooks/')){assert.equal(o.method,'PATCH');const payload=JSON.parse(o.body);patched.push(payload);const buttons=(payload.components||[]).flatMap(r=>r.components);const ids=buttons.map(c=>c.custom_id).filter(Boolean);assert.ok((payload.components||[]).length<=5&&ids.every(v=>v.length<=100));return new Set(ids).size===ids.length?Response.json({}):Response.json({code:50035},{status:400});}
+  assert.equal(String(url),'https://fixture-model.test/v1/chat/completions');const b=JSON.parse(o.body);calls.push(b);
+  return Response.json({choices:[{message:{content:b.model==='planner'?plan:b.model==='writer'?raw:review},finish_reason:'stop'}]});
+ });
+ let pending=[];
+ async function send(id,{user=U,form=null}={}){
+  pending=[];patched.length=0;requests=0;statements=0;
+  const i={id:'1',application_id:APP,channel_id:C,guild_id:G,token:'fixture-only',member:{user:{id:user}},type:form?5:3,data:{custom_id:id,...(form?{components:Object.entries(form).map(([custom_id,value])=>({type:1,components:[{type:4,custom_id,value}]}))}:{})},message:{flags:64}};
+  const ts=String(Math.floor(Date.now()/1000)),body=JSON.stringify(i),sig=Buffer.from(await crypto.subtle.sign('Ed25519',keys.privateKey,new TextEncoder().encode(ts+body))).toString('hex');
+  const res=await worker.fetch(new Request('https://fixture.test/interactions',{method:'POST',body,headers:{'X-Signature-Ed25519':sig,'X-Signature-Timestamp':ts}}),env,{waitUntil(p){pending.push(p)}});
+  assert.equal(res.status,200);return res.json();
+ }
+ async function finish(id){
+  await Promise.all(pending);budget.push({id,requests,statements});assert.ok(requests<=50,'D1 request budget '+id+': '+requests);
+  assert.equal(patched.length,1);return patched[0];
+ }
+ async function click(id,opts){const ack=await send(id,opts);if(ack.type===9)return ack;assert.ok([4,5,6].includes(ack.type));return finish(id);}
+ const id=(action,arg='0')=>'novel-panel:'+U+':'+action+':'+arg;
+ const btn=(p,label)=>{const b=(p.components||[]).flatMap(r=>r.components).find(b=>b.label===label);assert.ok(b,label);return b.custom_id;};
+ let release;gate=new Promise(r=>{release=r});let timer;
+ try{
+  const ack=await Promise.race([send(id('long_arc')),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('continuity ACK too slow')),600);})]);
+  assert.ok([5,6].includes(ack.type));assert.equal(patched.length,0);
+ }finally{clearTimeout(timer);release();gate=null;}
+ let page=await finish(id('long_arc'));assert.match(JSON.stringify(page),/尚未配置/);
+ page=await click(btn(page,'全书/卷大纲'));
+ let modal=await click(btn(page,'新建首卷'));assert.equal(modal.type,9);assert.equal(modal.data.components.length,5);
+ const input={book:'从失踪群梗出发，逐渐揭开系统代价',title:'消失之谜',end:'12',goal:'建立身份与系统规则',beats:'群友困惑\n展示人物选择'};
+ page=await click(modal.data.custom_id,{form:input});assert.match(JSON.stringify(page),/候选预览/);
+ const stale=btn(page,'确认保存'),staleCancel=btn(page,'取消');
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,0);
+ await click(staleCancel);await click(stale);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,0);
+ page=await click(id('long_outline','1'));modal=await click(btn(page,'新建首卷'));page=await click(modal.data.custom_id,{form:input});
+ const confirm=btn(page,'确认保存');const notCancelled=await click(staleCancel);assert.match(JSON.stringify(notCancelled),/未取消新的候选/);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_outline_candidates').get().n,1);const denied=await click(confirm,{user:C});assert.doesNotMatch(JSON.stringify(denied),/消失之谜/);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,0);
+ await click(confirm);assert.equal(sqlite.prepare('SELECT revision FROM community_novel_long_outlines').get().revision,1);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_outline_candidates').get().n,0);await click(confirm);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,1);
+ page=await click(id('long_arc'));page=await click(btn(page,'启用追踪'));assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_continuity_settings').get().n,0);
+ await click(btn(page,'确认'));assert.equal(sqlite.prepare('SELECT enabled FROM community_novel_continuity_settings').get().enabled,1);
+ assert.equal(calls.length,0);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n,0);
+ const first=await click(id('manual_editor'));await click(btn(first,'确认'));
+ for(let k=0;k<8;k++){pending=[];await worker.scheduled({},env,{waitUntil(p){pending.push(p);}});await Promise.all(pending);}
+ assert.deepEqual(calls.map(c=>c.model),['planner','writer','reviewer']);
+ const payloads=calls.map(c=>JSON.parse(c.messages[1].content));
+ assert.equal(payloads[0].continuity.outline_revision,1);assert.match(payloads[0].requirements,/长期大纲/);
+ assert.equal(payloads[1].continuity.outline_revision,1);assert.equal(payloads[1].daily_plan.goal,'建立服主身份');assert.match(payloads[1].requirements,/foreshadowing_events/);
+ assert.equal(payloads[2].source_context.continuity.outline_revision,1);assert.equal(payloads[2].candidate.foreshadowing_events[0].evidence,line);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_clue_events').get().n,0);
+ assert.equal(sqlite.prepare('SELECT phase FROM community_novel_manual_edits').get().phase,'human');
+ page=await click(id('draft','1'));page=await click(btn(page,'批准当前稿件'));assert.match(JSON.stringify(page),/人工决定/);
+ const override=btn(page,'确认');assert.match(override,/approve_override_yes/);await click(override);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_chapters').get().n,1);
+ const clue=sqlite.prepare('SELECT clue_no,state,evidence FROM community_novel_clue_events ORDER BY clue_no').get();assert.deepEqual({...clue},{clue_no:1,state:'introduced',evidence:line});
+ await click(override);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_clue_events').get().n,4);
+ page=await click(id('long_arc'));page=await click(btn(page,'伏笔账本'));assert.match(JSON.stringify(page),/F-000001/);page=await click(btn(page,'下一页'));assert.match(JSON.stringify(page),/F-000004/);page=await click(btn(page,'上一页'));assert.match(JSON.stringify(page),/F-000001/);page=await click(btn(page,'F-000001 详情'));assert.match(JSON.stringify(page),/未署名的徽章/);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_daily_runs').get().n,0);assert.equal(calls.length,3);
+ console.log('continuity signed UI D1 budget',JSON.stringify(budget.sort((a,b)=>b.requests-a.requests).slice(0,3)));
+ sqlite.close();
+});

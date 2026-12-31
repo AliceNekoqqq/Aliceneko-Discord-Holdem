@@ -58,15 +58,15 @@ export async function runNovelDailyTick(env,{now=Date.now(),fetcher=fetch}={}){
    return {status:draft?.status==='draft'?'awaiting_review':'awaiting_job',jobStatus:draft?.status,day:run.day,chapter:work.chapter_no+1};}
   // One queue action per tick. An explicit human rejection allows regeneration; no automatic retry of uncertain jobs.
   await closeNovelProposals(db,guild,id,work.chapter_no+1);
-  let dailyPlan=null,expectedCastVersion;
+  let dailyPlan=null,expectedCastVersion,expectedContinuity;
   if(env.COMMUNITY_NOVEL_DAILY_PLAN_ENABLED==='1'){
    const planning=await ensureDailyPlan(env,guild,id,run);
    if(planning.status!=='plan_ready')return {...planning,day:run.day,chapter:work.chapter_no+1};
    const chapterPlan=planning.plan.chapters.find(c=>c.chapter===work.chapter_no+1);
    if(!chapterPlan)return {status:'plan_human_review',reason:'chapter_plan_missing'};
-   dailyPlan={...chapterPlan,arc:planning.plan.arc};expectedCastVersion=planning.version;
+   dailyPlan={...chapterPlan,arc:planning.plan.arc};expectedCastVersion=planning.version;expectedContinuity=planning.continuityVersion||undefined;
   }
-  const j=await queueNovelChapter(db,guild,id,'',{maxChapter:run.target_chapter,expectedChapter:work.chapter_no+1,dailyPlan,expectedCastVersion});
+  const j=await queueNovelChapter(db,guild,id,'',{maxChapter:run.target_chapter,expectedChapter:work.chapter_no+1,dailyPlan,expectedCastVersion,expectedContinuity});
   return {status:'queued',jobId:j.jobId,day:run.day,chapter:work.chapter_no+1};
  }
  if(work.chapter_no!==run.target_chapter||work.pending_job)return {status:'manual_progress_conflict'};

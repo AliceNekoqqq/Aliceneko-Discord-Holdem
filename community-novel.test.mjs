@@ -19,6 +19,7 @@ import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runMan
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
 import {parseDailyPlan,readDailyPlan,PLAN_PURPOSE} from './community-novel-planning.mjs';
 import {runEditorialTick,parseEditorialReview,readEditorialStatus,buildEditorialBrief,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
+import {readApprovedOutline,saveApprovedOutline,setContinuitySetting,readContinuitySetting,readForeshadowingLedger,readForeshadowingHistory} from './community-novel-continuity.mjs';
 // Walkthrough assertions should read what Discord displays, not just the legacy content field.
 function visiblePanel(p){
  assert.equal(p.content,'');
@@ -1208,4 +1209,90 @@ test('manual revision lineage cannot generate a second revision even when the se
  assert.equal((await readManualEditorStatus(env,G)).reason,'revision_limit');
  assert.equal((await runManualEditorTick(env)).status,'human_review');assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(calls,5);
  assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+});
+
+test('continuity opt-in does not mutate or require metadata from a legacy pending draft',async()=>{
+ const {db,sqlite}=setup();const G='987654321098765432';
+ await createNovel(db,G,'soyo');const old=await queueNovelChapter(db,G,'soyo');
+ const before=sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(old.jobId).brief;
+ assert.equal(JSON.parse(before).continuity,undefined);
+ await assert.rejects(setContinuitySetting(db,G,'soyo',{enabled:true,expectedRevision:0,expectedChapter:0,editorApproved:true}),/busy/);
+ assert.equal(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(old.jobId).brief,before);
+ complete(sqlite,old.jobId);await approveNovelChapter(db,G,'soyo',old.jobId,make());
+ assert.equal((await readForeshadowingLedger(db,G,'soyo')).rows.length,0);
+ const enabled=await setContinuitySetting(db,G,'soyo',{enabled:true,expectedRevision:0,expectedChapter:1,editorApproved:true});assert.equal(enabled.enabled,true);
+ assert.equal(await readApprovedOutline(db,G,'soyo'),null);
+ const next=await queueNovelChapter(db,G,'soyo');const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(next.jobId).brief);
+ assert.equal(brief.continuity.outline,null);assert.equal(brief.continuity.outline_revision,0);assert.match(brief.requirements,/foreshadowing_events/);
+ // Missing metadata is explicit to human reviewers, but never invents ledger entries.
+ complete(sqlite,next.jobId,make(2));const review=await readNovelReviewPage(db,G,'soyo',1);assert.equal(review.valid,true);
+ assert.equal((await approveNovelChapter(db,G,'soyo',next.jobId,make(2))).foreshadowing_missing,true);
+ assert.equal((await readForeshadowingLedger(db,G,'soyo')).rows.length,0);
+});
+test('tracked candidate stores only proven approval events; next writer uses approved clue, not planning fact',async()=>{
+ const {db,sqlite}=setup();const G='987654321098765432';await createNovel(db,G,'soyo');
+ const outline={book_goal:'先建立群友熟悉的身份反差',volumes:[{number:1,title:'消失之谜',start_chapter:1,end_chapter:12,goal:'逐步揭开系统规则',beats:['预告某个长期问题']}]};
+ await saveApprovedOutline(db,G,'soyo',outline,{editorApproved:true,expectedRevision:0,expectedChapter:0});
+ await setContinuitySetting(db,G,'soyo',{enabled:true,expectedRevision:0,expectedChapter:0,editorApproved:true});
+ const source=await queueNovelChapter(db,G,'soyo');const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(source.jobId).brief);
+ assert.equal(brief.continuity.outline_revision,1);assert.equal(brief.continuity.outline.volume.title,'消失之谜');assert.doesNotMatch(JSON.stringify(brief.canon),/预告某个长期问题/);
+ const p=JSON.parse(make());p.foreshadowing_events=[{op:'introduce',label:'无名徽章',question:'它来自何处？',evidence:'正文不含这一段'}];let raw=JSON.stringify(p);complete(sqlite,source.jobId,raw);
+ await assert.rejects(approveNovelChapter(db,G,'soyo',source.jobId,raw),/evidence_not_in_body/);
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);assert.equal((await readForeshadowingLedger(db,G,'soyo')).rows.length,0);
+ p.foreshadowing_events[0].evidence='系统提示响起。';raw=JSON.stringify(p);complete(sqlite,source.jobId,raw);
+ const editorial=JSON.parse(buildEditorialBrief(brief,raw));assert.equal(editorial.candidate.foreshadowing_events[0].label,'无名徽章');
+ await approveNovelChapter(db,G,'soyo',source.jobId,raw);
+ const ledger=(await readForeshadowingLedger(db,G,'soyo')).rows;assert.equal(ledger[0].id,'F-000001');assert.equal(ledger[0].introduced_chapter,1);
+ const next=await queueNovelChapter(db,G,'soyo');const nextBrief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(next.jobId).brief);
+ assert.ok(nextBrief.continuity.ledger.some(v=>v.id==='F-000001'));
+ const p2=JSON.parse(make(2));p2.foreshadowing_events=[{op:'resolve',id:'F-000001',evidence:'系统提示响起。'}];raw=JSON.stringify(p2);complete(sqlite,next.jobId,raw);
+ await approveNovelChapter(db,G,'soyo',next.jobId,raw);
+ assert.deepEqual((await readForeshadowingHistory(db,G,'soyo','F-000001')).rows.map(x=>x.state),['introduced','resolved']);
+ assert.equal((await readForeshadowingLedger(db,'other','soyo')).rows.length,0);
+});
+
+test('tracked daily plan remains advice and next chapter sees real approved clue while active batch forbids outline changes',async()=>{
+ const {db,sqlite,env:base}=await editorialSetup();
+ const env={...base,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'1',COMMUNITY_NOVEL_DAILY_CHAPTERS:'2',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0'};
+ const outline={book_goal:'先建立群友熟悉的身份反差',volumes:[{number:1,title:'消失之谜',start_chapter:1,end_chapter:12,goal:'逐步揭开系统规则',beats:['预告某个长期问题']}]};
+ await saveApprovedOutline(db,G,'soyo',outline,{editorApproved:true,expectedRevision:0,expectedChapter:0});
+ await setContinuitySetting(db,G,'soyo',{enabled:true,expectedRevision:0,expectedChapter:0,editorApproved:true});
+ const now=Date.UTC(2027,0,1,10),tick=()=>runNovelDailyTick(env,{now});
+ const plan=await tick();assert.equal(plan.status,'plan_queued');
+ const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(plan.jobId).brief);
+ assert.equal(b.continuity.outline_revision,1);assert.match(b.requirements,/长期大纲/);
+ await assert.rejects(setContinuitySetting(db,G,'soyo',{enabled:false,expectedRevision:1,expectedChapter:0,editorApproved:true,blockDaily:true}),/busy/);
+ await assert.rejects(saveApprovedOutline(db,G,'soyo',{...outline,book_goal:'另一个未来方向'},{editorApproved:true,expectedRevision:1,expectedChapter:0,blockDaily:true}),/busy/);
+ complete(sqlite,plan.jobId,plannedRaw());const first=await tick();assert.equal(first.status,'queued');
+ const writer=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(first.jobId).brief);
+ assert.equal(writer.continuity.outline_revision,1);assert.equal(writer.daily_plan.chapter,1);
+ const p=JSON.parse(make(1));p.foreshadowing_events=[{op:'introduce',label:'系统提示来源',question:'谁最早发出提示？',evidence:'系统提示响起。'}];const raw=JSON.stringify(p);
+ complete(sqlite,first.jobId,raw);await approveNovelChapter(db,G,'soyo',first.jobId,raw);
+ const second=await tick();assert.equal(second.status,'queued');
+ const next=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(second.jobId).brief);
+ assert.equal(next.daily_plan.chapter,2);assert.equal(next.continuity.outline_revision,1);assert.ok(next.continuity.ledger.some(v=>v.id==='F-000001'));
+ assert.equal((await readApprovedOutline(db,G,'soyo')).revision,1);
+});
+
+test('AI pass cannot auto-approve missing or invalid tracked metadata, while legacy does not require the field',async()=>{
+ for(const mode of ['missing','unknown-id','unknown-schema']){
+  const {db,sqlite,env:base}=await editorialSetup();
+  const env={...base,COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'1',COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED:'1'};
+  await setContinuitySetting(db,G,'soyo',{enabled:true,expectedRevision:0,expectedChapter:0,editorApproved:true});
+  const q=await queueNovelChapter(db,G,'soyo'),candidate=JSON.parse(make());
+  if(mode==='unknown-id')candidate.foreshadowing_events=[{op:'advance',id:'F-999999',evidence:'系统提示响起。'}];
+  const raw=JSON.stringify(candidate);complete(sqlite,q.jobId,raw);
+  if(mode==='unknown-schema'){
+   const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(q.jobId).brief);brief.continuity.schema_version=2;
+   sqlite.prepare('UPDATE ai_writing_jobs SET brief=? WHERE id=?').run(JSON.stringify(brief),q.jobId);
+   await assert.rejects(approveNovelChapter(db,G,'soyo',q.jobId,raw),/invalid_continuity_brief/);continue;
+  }
+  const r=await runEditorialTick(env,G,'soyo',q.jobId);assert.equal(r.status,'review_queued');
+  const status=await readEditorialStatus(db,G,'soyo',q.jobId);
+  const review=JSON.stringify({verdict:'pass',checks:{continuity:true,characters:true,consent:true,decisions:true,prose:true,canon:true,preview:true},issues:[],risk_flags:[]});
+  complete(sqlite,status.reviewJobId,review);
+  const result=await runEditorialTick(env,G,'soyo',q.jobId);
+  assert.equal(result.status,'human_review');assert.equal(result.reason,mode==='missing'?'continuity_metadata_missing':'continuity_candidate_invalid');
+  assert.equal((await listNovelChapters(db,G,'soyo')).length,0);assert.equal((await readForeshadowingLedger(db,G,'soyo')).rows.length,0);
+ }
 });
