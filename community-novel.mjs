@@ -99,6 +99,17 @@ export async function readNovelDraft(db,guild,id){
  if(!j)throw Error('novel_job_missing');
  return {jobId:j.id,status:j.status,error:j.error,raw:j.draft};
 }
+// A length-marked job may already have returned a complete JSON object. An editor may restore it to draft, never approve it automatically.
+export async function recoverCompleteNovelDraft(db,guild,id,jobId){
+ await initNovelSchema(db);identifier(jobId);const w=await getWork(db,guild,id);
+ if(!w||w.pending_job!==jobId)return false;
+ const j=await db.prepare('SELECT id,status,draft FROM ai_writing_jobs WHERE id=?').bind(jobId).first();
+ if(j?.status!=='needs_revision')return false;
+ let p;try{p=parseChapter(j.draft);}catch{return false;}
+ if(p.chapter!==w.chapter_no+1||!await isCastJobCurrent(db,guild,id,jobId))return false;
+ const r=await db.prepare("UPDATE ai_writing_jobs SET status='draft',error='',updated_at=? WHERE id=? AND status='needs_revision' AND draft=? AND EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=?) AND EXISTS(SELECT 1 FROM community_novel_cast_jobs WHERE job_id=? AND guild_id=? AND novel_id=? AND version=COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0))").bind(Date.now(),jobId,j.draft,guild,id,w.chapter_no,jobId,jobId,guild,id,guild,id).run();
+ return r.meta?.changes===1;
+}
 // Only an explicitly authorized reviewer may call this function. No auto-approval.
 export async function approveNovelChapter(db,guild,id,jobId,reviewedRaw){
  await initNovelSchema(db);identifier(jobId);const w=await getWork(db,guild,id);
