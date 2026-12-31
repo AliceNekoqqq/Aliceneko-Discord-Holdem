@@ -957,12 +957,12 @@ test('signed private continuity UI and manual editor carry approved plan and ato
  let modal=await click(btn(page,'新建首卷'));assert.equal(modal.type,9);assert.equal(modal.data.components.length,5);
  const input={book:'从失踪群梗出发，逐渐揭开系统代价',title:'消失之谜',end:'12',goal:'建立身份与系统规则',beats:'群友困惑\n展示人物选择'};
  page=await click(modal.data.custom_id,{form:input});assert.match(JSON.stringify(page),/候选预览/);
- const stale=btn(page,'确认保存');
+ const stale=btn(page,'确认保存'),staleCancel=btn(page,'取消');
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,0);
- await click(btn(page,'取消'));await click(stale);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,0);
+ await click(staleCancel);await click(stale);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,0);
  page=await click(id('long_outline','1'));modal=await click(btn(page,'新建首卷'));page=await click(modal.data.custom_id,{form:input});
- const confirm=btn(page,'确认保存');const denied=await click(confirm,{user:C});assert.doesNotMatch(JSON.stringify(denied),/消失之谜/);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,0);
- await click(confirm);assert.equal(sqlite.prepare('SELECT revision FROM community_novel_long_outlines').get().revision,1);
+ const confirm=btn(page,'确认保存');const notCancelled=await click(staleCancel);assert.match(JSON.stringify(notCancelled),/未取消新的候选/);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_outline_candidates').get().n,1);const denied=await click(confirm,{user:C});assert.doesNotMatch(JSON.stringify(denied),/消失之谜/);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,0);
+ await click(confirm);assert.equal(sqlite.prepare('SELECT revision FROM community_novel_long_outlines').get().revision,1);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_outline_candidates').get().n,0);await click(confirm);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_long_outlines').get().n,1);
  page=await click(id('long_arc'));page=await click(btn(page,'启用追踪'));assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_continuity_settings').get().n,0);
  await click(btn(page,'确认'));assert.equal(sqlite.prepare('SELECT enabled FROM community_novel_continuity_settings').get().enabled,1);
  assert.equal(calls.length,0);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n,0);
