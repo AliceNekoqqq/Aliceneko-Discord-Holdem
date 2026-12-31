@@ -6,7 +6,7 @@ const S=[
  "CREATE TABLE IF NOT EXISTS community_novel_cast_jobs(job_id TEXT PRIMARY KEY,guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,version INTEGER NOT NULL)",
  "CREATE TABLE IF NOT EXISTS community_novel_cast_consents(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,user_id TEXT NOT NULL,PRIMARY KEY(guild_id,novel_id,user_id))"
 ];
-export async function initCastSchema(db){for(const s of S)await db.prepare(s).run();}
+export async function initCastSchema(db){await db.batch(S.map(s=>db.prepare(s)));}
 const key=v=>typeof v==='string'&&/^[\w-]{1,80}$/.test(v);
 function scope(g,n,u){if(!key(g)||!key(n)||(u!==undefined&&!key(u)))throw Error('invalid_scope');}
 function field(v,max,min=1){if(typeof v!=='string'||v.trim().length<min||v.length>max||/[\u0000-\u001f\u007f]/.test(v))throw Error('invalid_npc_profile');return v.trim();}
