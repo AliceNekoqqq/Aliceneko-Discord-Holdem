@@ -12,13 +12,37 @@ import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {writingSkill,SOYO_WRITING_SKILL} from './community-novel-writing-skill.mjs';
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
-import {renderNovelPanel,handleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction} from './community-novel-panel.mjs';
+import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
 import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemReply} from './community-novel-system-chat.mjs';
-import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
+import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload as rawManagedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
 import {parseDailyPlan,readDailyPlan,PLAN_PURPOSE} from './community-novel-planning.mjs';
 import {runEditorialTick,parseEditorialReview,readEditorialStatus,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
+// Walkthrough assertions should read what Discord displays, not just the legacy content field.
+function visiblePanel(p){
+ assert.equal(p.content,'');
+ assert.equal(p.embeds.length,1);
+ const e=p.embeds[0];
+ assert.ok(e.title.length<=256&&e.description.length<=4096);
+ assert.ok(e.color===0xB7748A||e.color===0xD6A36B);
+ assert.ok(e.author.name&&e.footer.text);
+ const fields=e.fields||[];
+ assert.ok(fields.length<=25&&fields.every(f=>f.name.length<=256&&f.value.length<=1024));
+ assert.ok(p.components.length<=5);
+ for(const r of p.components){
+  assert.ok(r.components.length>=1&&r.components.length<=5);
+  for(const c of r.components){
+   if(c.type===2){assert.ok(c.label.length<=80);assert.ok(c.style===5?c.url.startsWith('https://discord.com/channels/'):c.custom_id.length<=100);}
+  }
+ }
+ assert.deepEqual(p.allowed_mentions,{parse:[]});
+ return {...p,content:[e.title,e.description,...fields.flatMap(f=>[f.name,f.value])].join('\n')};
+}
+const renderNovelPanel=async(...args)=>visiblePanel(await rawRenderNovelPanel(...args));
+const handleNovelPanelInteraction=async(...args)=>visiblePanel(await rawHandleNovelPanelInteraction(...args));
+const handleNovelPublicInteraction=async(...args)=>visiblePanel(await rawHandleNovelPublicInteraction(...args));
+const managedForumPayload=async(...args)=>{const p=await rawManagedForumPayload(...args);return p&&visiblePanel(p);};
 function setup(){
  const sqlite=new DatabaseSync(':memory:');
  const db={prepare(sql){let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
@@ -837,4 +861,37 @@ test('busy forum refuses a competing maintenance run, unknown delivery stays pro
  const done=await handleNovelPanelInteraction(env,{...forumEditor,data:{custom_id:id}});
  assert.match(done.content,/已解除 1 项/);assert.match(done.content,/结果未知/);
  assert.equal(sent.length,2);assert.equal((await readForumProgress(env,G)).runs.length,3);
+});
+
+test('native terminal styling preserves clicks, visibility, mobile rows and public message identity',async()=>{
+ const {env,db,sqlite,fetcher,edits,sent}=await managedSetup();
+ const reader={type:3,guild_id:G,channel_id:F,member:{user:{id:T}}};
+ const editor={...reader,member:{user:{id:M}}};
+ const privateHome=await rawRenderNovelPanel(env,reader,'home');
+ visiblePanel(privateHome);assert.equal(privateHome.flags,64);assert.match(privateHome.embeds[0].footer.text,/仅你可见/);
+ const catalog=privateHome.components.flatMap(r=>r.components).find(b=>b.label==='章节目录');
+ assert.equal(catalog.custom_id,'novel-panel:'+T+':catalog:1');assert.ok(catalog.emoji?.name);
+ const opened=await rawHandleNovelPanelInteraction(env,{...reader,data:{custom_id:catalog.custom_id}});
+ assert.match(opened.embeds[0].title,/章节目录/);
+ const dashboard=await rawRenderNovelPanel(env,editor,'forum_admin');visiblePanel(dashboard);
+ assert.equal(dashboard.embeds[0].fields.length,2);
+ const start=dashboard.components.flatMap(r=>r.components).find(b=>b.label==='初始化／启用');
+ assert.equal(start.style,1);
+ const confirmation=await rawHandleNovelPanelInteraction(env,{...editor,data:{custom_id:start.custom_id}});
+ assert.equal(confirmation.embeds[0].color,0xD6A36B);
+ assert.equal(confirmation.components[0].components[0].style,4);
+ const publicHome=await rawManagedForumPayload(env,G,'home',[],1000);
+ visiblePanel(publicHome);assert.equal(publicHome.flags,undefined);assert.equal(publicHome.embeds[0].fields.length,4);
+ assert.ok(publicHome.embeds[0].fields.every(f=>!f.inline));
+ assert.ok(!JSON.stringify(publicHome).includes('仅你可见'));
+ // A legacy starter message with a registered identity is edited in place, never recreated.
+ await setManagedForum(env,G,true);
+ for(let j=0;j<6;j++)await runManagedForumTick(env,{fetcher,now:1000+j});
+ const state=await readManagedForum(env,G),home=state.posts.find(p=>p.slot==='home');
+ const count=sent.length;
+ sqlite.prepare("UPDATE community_novel_forum_posts SET rendered=? WHERE guild_id=? AND forum_id=? AND slot='home'").run(JSON.stringify({content:'legacy home',components:[]}),G,F);
+ for(let j=0;j<8;j++)await runManagedForumTick(env,{fetcher,now:2000+j});
+ assert.equal(sent.length,count);
+ assert.equal((await readManagedForum(env,G)).posts.find(p=>p.slot==='home').thread_id,home.thread_id);
+ assert.ok(edits.some(e=>e.thread===home.thread_id&&e.body.content===''&&e.body.embeds?.length===1));
 });

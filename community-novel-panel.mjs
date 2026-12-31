@@ -8,6 +8,7 @@ import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
 import {initPublicationSchema,readNovelPublication} from './community-novel-forum.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
 import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
+import {styleNovelSurface} from './community-novel-appearance.mjs';
 const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
 const P='novel-panel:',uid=i=>i.member?.user?.id;
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
@@ -113,9 +114,9 @@ async function forumPanel(env,i,logs=false,notice=''){
  const rejected=issues.filter(p=>p.status==='rejected').length;
  const uncertain=issues.some(p=>['unknown','sending'].includes(p.status));
  const pin=s.pinState==='pinned'?'已登记置顶':last?.status==='pin_preserved'?'保留已有置顶':last?.status==='pin_blocked'?'置顶受阻':'待检查';
- const lines=['## 论坛初始化与维护',...(notice?[notice]:[]),
+ const lines=['## 论坛初始化与维护',...(notice?[notice,'']:[]),
   '**常驻帖 '+count+'/4**  '+'▰'.repeat(count)+'▱'.repeat(4-count)+'  '+count*25+'%',
-  '自动维护 · '+(s.enabled?'已开启':'未开启')+(busy?' · 本轮执行中':'')+'　大厅 · '+pin,''];
+  '自动维护 · '+(s.enabled?'已开启':'未开启')+(busy?' · 本轮执行中':'')+'\n大厅 · '+pin,'','**常驻终端**'];
  for(const slot of slots){
   const p=map.get(slot),published=p?.status==='published';
   const label=published?(p.error?'已创建，更新受阻':'已创建'):!p?'待创建':
@@ -125,7 +126,7 @@ async function forumPanel(env,i,logs=false,notice=''){
  }
  const polls=s.posts.filter(p=>/^poll-\d+$/.test(p.slot));
  if(polls.length)lines.push('剧情投票帖 · 已创建 '+polls.filter(p=>p.status==='published').length+'，待处理 '+polls.filter(p=>p.status!=='published'||p.error).length+'（单独统计）');
- lines.push('',last?'**最近执行** '+runTime(last)+' · '+runSource(last)+' · '+forumResult(last):'**最近执行** 暂无记录，首轮结束后显示。');
+ lines.push('','**运行记录**',last?'**最近执行** '+runTime(last)+' · '+runSource(last)+' · '+forumResult(last):'**最近执行** 暂无记录，首轮结束后显示。');
  if(s.enabled){
   if(!cron)lines.push('最近 20 轮内暂无定时记录。首次启用可等一分钟后刷新，仍无记录请检查定时触发器。');
   else if(now-cron.started_at>180000)lines.push('⚠ 最近定时执行在 '+runTime(cron)+'，请检查定时触发器和 Worker 日志。');
@@ -136,12 +137,13 @@ async function forumPanel(env,i,logs=false,notice=''){
  if(rejected)lines.push('有 '+rejected+' 项被明确拒绝。修复后可解除失败锁，再执行维护。');
  lines.push('','-# 每分钟检查一次，每轮最多处理一个帖子。刷新只查看进度，立即维护可能公开发帖。');
  return base(lines.join('\n'),[
-  row(button(i,'刷新进度','forum_admin',0,1),button(i,'立即维护','forum_refresh',0,2,!s.enabled||busy),button(i,'查看运行日志','forum_logs')),
-  row(button(i,'初始化／启用','forum_start',0,1,s.enabled),button(i,'暂停维护','forum_pause',0,2,!s.enabled),button(i,'解除明确失败锁','forum_retry',0,2,!rejected)),
+  row(button(i,'刷新进度','forum_admin',0,2),button(i,'立即维护','forum_refresh',0,s.enabled&&!busy?1:2,!s.enabled||busy),button(i,'查看运行日志','forum_logs')),
+  row(button(i,'初始化／启用','forum_start',0,s.enabled?2:1,s.enabled),button(i,'暂停维护','forum_pause',0,2,!s.enabled)),
+  row(button(i,'解除明确失败锁','forum_retry',0,2,!rejected)),
   back(i,'editor')]);
 }
 
-export async function renderNovelPanel(env,i,action='home',arg='0'){
+async function renderPanel(env,i,action='home',arg='0'){
  const editor=canUseNovel(env,i),db=env.CHAT_DB,g=i.guild_id,n='soyo';
  if(!authorized(env,i,action))return base('此页面未开放，或你没有相应权限。');
  if(!db)return base('小说数据库尚未配置。');
@@ -149,8 +151,9 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
  if(action==='home'){
   let latest=null;try{latest=await readerChapters(env,g,{limit:1});}catch(e){if(!editor)throw e;}
   return base('## 身为服主的我，竟然觉醒了三角洲行动系统\n我们永远不知道 SOYO 的系统奖励有多丰厚。\n\n'+(latest?.rows.length?'最新公开：第 '+latest.rows[0].chapter_no+' 章 · '+latest.rows[0].title+'\n累计公开 '+latest.total+' 章':'暂无公开章节。'),[
-   row(button(i,'章节目录','catalog',1,1),button(i,'系统奖励图鉴','rewards',1),...(latest?.rows.length?[link('阅读最新章','https://discord.com/channels/'+g+'/'+latest.rows[0].thread_id)]:[])),
-   row(button(i,'共创中心','community',0,1),...(editor?[button(i,'编辑控制台','editor')]:[])),row(button(i,'刷新','home'))
+   ...(latest?.rows.length?[row(link('阅读最新章','https://discord.com/channels/'+g+'/'+latest.rows[0].thread_id))]:[]),
+   row(button(i,'章节目录','catalog',1,2),button(i,'系统奖励图鉴','rewards',1)),
+   row(button(i,'共创中心','community',0,1),...(editor?[button(i,'编辑控制台','editor')]:[]),button(i,'刷新','home'))
   ]);
  }
  if(action==='catalog'||action==='rewards'){
@@ -158,15 +161,15 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
   const size=action==='catalog'?6:5;
   const data=await (action==='catalog'?readerChapters:readerRewards)(env,g,{offset:(page-1)*size,limit:size});
   const total=Math.max(1,Math.ceil(data.total/size));
-  if(page>total)return renderNovelPanel(env,i,action,String(total));
-  const text=action==='catalog'?data.rows.map(r=>'**第 '+r.chapter_no+' 章 · '+safe(r.title,100)+'**\nhttps://discord.com/channels/'+g+'/'+r.thread_id):data.rows.map(r=>'第 '+r.chapter_no+' 章 · '+r.kind+' · **'+safe(r.name,80)+'**\n'+safe(r.detail,180));
+  if(page>total)return renderPanel(env,i,action,String(total));
+  const text=action==='catalog'?data.rows.map(r=>'**[第 '+r.chapter_no+' 章 · '+safe(r.title,100).replace(/[\[\]]/g,'')+'](https://discord.com/channels/'+g+'/'+r.thread_id+')**'):data.rows.map(r=>'第 '+r.chapter_no+' 章 · '+r.kind+' · **'+safe(r.name,80)+'**\n'+safe(r.detail,180));
   return base('## '+(action==='catalog'?'公开章节目录':'公开奖励图鉴')+'\n'+(text.join('\n\n')||'暂无公开内容。'),[pager(i,action,page,total),nav(i,editor)]);
  }
  if(action==='community'){
   const w=await readNovelWork(db,g,n),chapter=(w?.chapter_no||0)+1;
   const closed=!w||!!w.pending_job||await isProposalWindowClosed(db,g,n,chapter),own=await getNpc(db,g,n,uid(i));
   return base('## 共创中心\n第 '+chapter+' 章 · '+(!w?'等待初始化':w.pending_job?'正在创作，提案已关闭':closed?'提案已截止':'提案开放中')+'\n\n主线三选一决定大方向；自定义提案需至少 5 票赞成且赞成率达到 60%。参演需本人确认人物卡。',[
-   row(button(i,'主线投票','branch',0,1),button(i,'剧情提案','proposals',0,1)),row(button(i,'提交提案','proposal_form',chapter,2,closed),button(i,'我的角色','card'),...(!own?[button(i,'申请参演','npc_form','new')]:[])),nav(i,editor)]);
+   row(button(i,'主线投票','branch',0,1),button(i,'剧情提案','proposals',0,2)),row(button(i,'提交提案','proposal_form',chapter,2,closed),button(i,'我的角色','card'),...(!own?[button(i,'申请参演','npc_form','new')]:[])),nav(i,editor)]);
  }
  if(action==='branch'){
   const w=await readNovelWork(db,g,n),chapter=(w?.chapter_no||0)+1,p=await readBranchPoll(db,g,n,chapter);
@@ -177,7 +180,7 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
  if(action==='branch_vote'){
   const m=/^(\d{1,6})_([123])$/.exec(arg);if(!m)return base('选项无效。',[back(i,'branch')]);
   const r=await command(env,i,'主线投票',{'章节':Number(m[1]),'选择':Number(m[2])});
-  const next=await renderNovelPanel(env,i,'branch');return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
+  const next=await renderPanel(env,i,'branch');return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
  }
  if(action==='proposal_form')return base('提案表单入口已过期，请重新打开。',[back(i,'proposals')]);
  if(action==='proposals'){
@@ -192,15 +195,15 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
   if(!/^p-[\da-f]{8}$/.test(id||''))return base('提案无效。',[back(i,'proposals')]);
   const w=await readNovelWork(db,g,n),items=await listNovelProposals(db,g,n,(w?.chapter_no||0)+1),p=items.find(p=>p.id===id);
   if(!p)return base('提案已不在当前轮次。',[back(i,'proposals')]);
-  return base('## 剧情提案\n'+p.idea+'\n\n赞成 '+p.yes_count+' / 反对 '+p.no_count+' · '+p.status,[
+  return base('## 剧情提案\n'+p.idea+'\n\n赞成 '+p.yes_count+' / 反对 '+p.no_count+' · '+({open:'开放',approved:'通过',rejected:'未通过'}[p.status]||'已结算'),[
    row(button(i,'赞成','proposal_vote',id+'_1',3,p.status!=='open'),button(i,'反对','proposal_vote',id+'_0',4,p.status!=='open')),back(i,'proposals')]);
  }
  if(action==='proposal_vote'){
   const m=/^(p-[\da-f]{8})_([01])$/.exec(arg);if(!m)return base('提案无效。',[back(i,'proposals')]);
-  const r=await command(env,i,'投票',{'编号':m[1],'选择':Number(m[2])});const next=await renderNovelPanel(env,i,'proposal_view',m[1]);
+  const r=await command(env,i,'投票',{'编号':m[1],'选择':Number(m[2])});const next=await renderPanel(env,i,'proposal_view',m[1]);
   return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
  }
- if(action==='card_back')return renderNovelPanel(env,i,editor||canParticipateNovel(env,i)?'community':'card');
+ if(action==='card_back')return renderPanel(env,i,editor||canParticipateNovel(env,i)?'community':'card');
  if(action==='card'){
   const card=await getNpc(db,g,n,uid(i));const components=[],canJoin=editor||canParticipateNovel(env,i);
   if(canJoin){
@@ -213,7 +216,7 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
   return base('## 我的角色\n'+cardText(card)+(canJoin?'':'\n\n当前只能管理自己的角色。共创恢复开放后，请在小说论坛进入共创中心。'),components);
  }
  if(action==='npc_confirm'){
-  const r=await command(env,i,'确认参演',{'编号':arg});const next=await renderNovelPanel(env,i,'card');return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
+  const r=await command(env,i,'确认参演',{'编号':arg});const next=await renderPanel(env,i,'card');return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
  }
  if(action==='withdraw')return confirm(i,'确定撤回后续演绎授权？已发布的旧章节不会自动删除。','withdraw_yes',arg,'card');
  if(action==='withdraw_yes'){
@@ -222,9 +225,9 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
  }
  if(action==='editor'){
   const w=await readNovelWork(db,g,n),run=await readDailyStatus(db,g,n);
-  return base('## 编辑控制台\n'+(w?'累计审核 '+w.chapter_no+' 章 · '+(w.pending_job?'有待处理稿件':'暂无待处理稿件'):'作品尚未初始化。')+(run?'\n每日批次：'+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章':'\n当前无每日批次。'),[
-   row(button(i,'连载状态','status'),button(i,'今日大纲','outline',1),button(i,'审稿','draft',1,1)),
-   row(button(i,'初始化','create'),button(i,'生成下一章','generate'),button(i,'发布管理','publish_list',1)),
+  return base('## 编辑控制台\n'+(w?'累计审核 '+w.chapter_no+' 章 · '+(w.pending_job?'有待处理稿件':'暂无待处理稿件'):'作品尚未初始化。')+(run?'\n每日批次：'+run.day+' · 第 '+(run.start_chapter+1)+'–'+run.target_chapter+' 章':'\n当前无每日批次。')+'\n\n**连载流程**　生成 → 审稿 → 发布\n**群友共创**　提案结算 / 主线投票\n**论坛维护**　查看公开终端同步进度',[
+   row(button(i,'连载状态','status'),button(i,'今日大纲','outline',1),button(i,'初始化','create')),
+   row(button(i,'生成下一章','generate',0,w&&!w.pending_job?1:2),button(i,'审稿','draft',1,w?.pending_job?1:2),button(i,'发布管理','publish_list',1)),
    row(button(i,'结算提案','settle'),button(i,'开启主线','branch_open'),button(i,'结算主线','branch_close')),
    row(button(i,'论坛初始化与维护','forum_admin')),nav(i,true)]);
  }
@@ -287,7 +290,7 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
  if(action==='publish_list'){
   if(!validPage(page))return base('页码无效。',[back(i,'editor')]);
   const all=(await listNovelChapters(db,g,n)).reverse(),total=Math.max(1,Math.ceil(all.length/10));
-  if(page>total)return renderNovelPanel(env,i,action,String(total));
+  if(page>total)return renderPanel(env,i,action,String(total));
   const items=all.slice((page-1)*10,page*10);
   await initPublicationSchema(db);
   const records=items.length?(await db.prepare('SELECT chapter_no,status FROM community_novel_publications WHERE guild_id=? AND novel_id=? AND chapter_no IN ('+items.map(()=>'?').join(',')+')').bind(g,n,...items.map(c=>c.chapter_no)).all()).results:[];
@@ -318,13 +321,13 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
  if(action==='publish_yes')return result(env,i,'发布',{'章节':Number(arg)},'publish_list');
  if(action==='retry'){
   const p=await readNovelPublication(db,g,n,Number(arg));
-  if(p?.status!=='rejected')return renderNovelPanel(env,i,'publish',arg);
+  if(p?.status!=='rejected')return renderPanel(env,i,'publish',arg);
   return confirm(i,'确认解除第 '+arg+' 章的明确失败记录？不会直接重新发送。','retry_yes',arg,'publish_list');
  }
  if(action==='retry_yes')return result(env,i,'发布重试',{'章节':Number(arg)},'publish_list');
  return base('页面不存在。',[back(i)]);
 }
-export async function handleNovelPanelInteraction(env,i){
+async function handlePanel(env,i){
  const p=parse(i);if(!p||!authorized(env,i,p.action))return base('此面板不属于你，或功能未开放。请使用 /ai 小说 大厅。');
  try{
   if(i.type===5){
@@ -340,16 +343,16 @@ export async function handleNovelPanelInteraction(env,i){
     if(tokens.some(t=>!allowed.includes(t)))return base('演绎许可只能填写：搞笑、战败、反派、退场。留空表示全部不允许。',[back(i,'card')]);
     const values={'角色名':v.alias,'性格':v.personality,'语气':v.voice,'身份':v.role,'预期版本':p.arg==='0'?'new':p.arg};for(const t of allowed)values[t]=tokens.includes(t);
     const r=await command(env,i,'参演',values);
-    const next=await renderNovelPanel(env,i,'card');const text=r.data.content.includes('novel_npc_revision_changed')?'人物卡已更新，这份旧表单未保存。请重新打开修订。':r.data.content;return {...next,content:clip(text+'\n\n'+next.content,1950)};
+    const next=await renderPanel(env,i,'card');const text=r.data.content.includes('novel_npc_revision_changed')?'人物卡已更新，这份旧表单未保存。请重新打开修订。':r.data.content;return {...next,content:clip(text+'\n\n'+next.content,1950)};
    }
    return base('无效表单。',[back(i)]);
   }
   if(i.type!==3||['proposal_submit','npc_submit'].includes(p.action))return base('无效操作。',[back(i)]);
-  return await renderNovelPanel(env,i,p.action,p.arg);
+  return await renderPanel(env,i,p.action,p.arg);
  }catch(e){return base('操作未完成，请返回后重试。错误：'+(/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e?.message)?e.message:'novel_panel_failed'),[back(i)]);}
 }
 
-export async function handleNovelPublicInteraction(env,i){
+async function handlePublic(env,i){
  try{
   if(i.type!==3||!snow(uid(i))||i.member.user.bot)return base('请在服务器内使用。');
   const slot=await verifiedPublicSlot(env,i);if(!slot)return base('公开入口无效或已暂停。');
@@ -363,7 +366,18 @@ export async function handleNovelPublicInteraction(env,i){
    return base(r.data.content,[row(button(interaction,'共创中心','community'),button(interaction,'小说大厅','home'))]);
   }
   if(!['home','catalog','community','rewards','card','proposals'].includes(action))return base('无效入口。');
-  return await renderNovelPanel(env,interaction,action,action==='catalog'||action==='rewards'?'1':'0');
+  return await renderPanel(env,interaction,action,action==='catalog'||action==='rewards'?'1':'0');
  }catch{return base('公开入口暂时不可用，请使用 /ai 小说 大厅。');}
 }
 
+
+// Decorate only the delivery boundary, keeping internal text assembly and action routing intact.
+export async function renderNovelPanel(env,i,action='home',arg='0'){
+ return styleNovelSurface(await renderPanel(env,i,action,arg),{action});
+}
+export async function handleNovelPanelInteraction(env,i){
+ return styleNovelSurface(await handlePanel(env,i),{action:parse(i)?.action});
+}
+export async function handleNovelPublicInteraction(env,i){
+ return styleNovelSurface(await handlePublic(env,i),{action:String(i.data?.custom_id||'').slice('novel-public:'.length)});
+}
