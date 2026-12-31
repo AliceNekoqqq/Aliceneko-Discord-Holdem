@@ -51,7 +51,7 @@ function modal(i,action,title,fields,arg='0'){
 const fields=i=>Object.fromEntries((i.data?.components||[]).flatMap(r=>r.components||[]).filter(c=>c.type===4&&typeof c.value==='string').map(c=>[c.custom_id,c.value]));
 function modalFor(i,action,arg){
  if(action==='proposal_form')return validPage(Number(arg))?modal(i,'proposal_submit','第 '+Number(arg)+' 章 · 剧情提案',[{id:'idea',label:'公开剧情提案（勿填写现实隐私）',style:2,max:240}],arg):null;
- if(action==='npc_form')return modal(i,'npc_submit','申请或修订小说人物卡',[{id:'alias',label:'角色名（首次确认后保持一致）',max:30},{id:'personality',label:'性格与行为倾向',style:2,max:120},{id:'voice',label:'语言风格与口头禅',style:2,max:100},{id:'role',label:'虚构身份及与主角关系',style:2,max:100},{id:'permissions',label:'允许项：搞笑 战败 反派 退场（空=否）',max:40,required:false}]);
+ if(action==='npc_form')return /^[a-zA-Z0-9_-]{1,48}$/.test(arg)?modal(i,'npc_submit','申请或修订小说人物卡',[{id:'alias',label:'角色名（首次确认后保持一致）',max:30},{id:'personality',label:'性格与行为倾向',style:2,max:120},{id:'voice',label:'语言风格与口头禅',style:2,max:100},{id:'role',label:'虚构身份及与主角关系',style:2,max:100},{id:'permissions',label:'允许项：搞笑 战败 反派 退场（空=否）',max:40,required:false}],arg==='0'?'new':arg):null;
  return null;
 }
 export function novelPanelModalResponse(env,i){
@@ -81,9 +81,9 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
  }
  if(action==='community'){
   const w=await readNovelWork(db,g,n),chapter=(w?.chapter_no||0)+1;
-  const closed=!w||!!w.pending_job||await isProposalWindowClosed(db,g,n,chapter);
+  const closed=!w||!!w.pending_job||await isProposalWindowClosed(db,g,n,chapter),own=await getNpc(db,g,n,uid(i));
   return base('## 共创中心\n第 '+chapter+' 章 · '+(!w?'等待初始化':w.pending_job?'正在创作，提案已关闭':closed?'提案已截止':'提案开放中')+'\n\n主线三选一决定大方向；自定义提案需至少 5 票赞成且赞成率达到 60%。参演需本人确认人物卡。',[
-   row(button(i,'主线投票','branch',0,1),button(i,'剧情提案','proposals',0,1)),row(button(i,'提交提案','proposal_form',chapter,2,closed),button(i,'我的角色','card'),button(i,'申请参演','npc_form')),nav(i,editor)]);
+   row(button(i,'主线投票','branch',0,1),button(i,'剧情提案','proposals',0,1)),row(button(i,'提交提案','proposal_form',chapter,2,closed),button(i,'我的角色','card'),...(!own?[button(i,'申请参演','npc_form','new')]:[])),nav(i,editor)]);
  }
  if(action==='branch'){
   const w=await readNovelWork(db,g,n),chapter=(w?.chapter_no||0)+1,p=await readBranchPoll(db,g,n,chapter);
@@ -121,7 +121,7 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
  if(action==='card'){
   const card=await getNpc(db,g,n,uid(i));const components=[],canJoin=editor||canParticipateNovel(env,i);
   if(canJoin){
-   const buttons=[button(i,card?'修订人物卡':'申请参演','npc_form')];
+   const buttons=[button(i,card?'修订人物卡':'申请参演','npc_form',card?.revision||'new')];
    if(card?.status==='pending')buttons.push(button(i,'确认参演','npc_confirm',card.revision,3));
    components.push(row(...buttons));
   }
@@ -155,13 +155,14 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
  }
  if(action==='forum_start')return confirm(i,'确认在配置的真实论坛新增所需标签及公开功能帖，并启用周期维护？不会删除现有内容。','forum_start_yes',0,'forum_admin');
  if(action==='forum_start_yes'){await setManagedForum(env,g,true);return base('已启用论坛维护。定时任务将逐项初始化；也可手动执行一次维护。',[back(i,'forum_admin')]);}
- if(action==='forum_pause')return confirm(i,'确认暂停后续公开论坛维护？现有帖子不会删除，已开始的请求不能撤销。','forum_pause_yes',0,'forum_admin');
- if(action==='forum_pause_yes'){await setManagedForum(env,g,false);return base('已暂停后续维护。',[back(i,'forum_admin')]);}
+ if(action==='forum_pause')return confirm(i,'确认暂停后续论坛维护及常驻功能帖按钮？现有帖子不会删除，已开始的请求不能撤销；章节正文内的投票仍受群友参与开关控制。','forum_pause_yes',0,'forum_admin');
+ if(action==='forum_pause_yes'){await setManagedForum(env,g,false);return base('已暂停后续维护和常驻功能帖按钮。重新启用可恢复入口。',[back(i,'forum_admin')]);}
  if(action==='forum_refresh'){const s=await runManagedForumTick(env);return base('维护结果：'+s.status+(s.slot?' · '+s.slot:'')+(s.error?' · '+s.error:''),[back(i,'forum_admin')]);}
  if(action==='forum_retry')return confirm(i,'仅解除明确被 Discord 拒绝的功能帖任务。发送结果不明或仍发送中的记录不会解除。','forum_retry_yes',0,'forum_admin');
  if(action==='forum_retry_yes'){const n=await resetManagedForumRejected(env,g);return base('已解除 '+n+' 项明确失败记录。',[back(i,'forum_admin')]);}
  if(action==='status'){const r=await command(env,i,'连载状态');return base(r.data.content,[row(button(i,'刷新','status'),button(i,'返回控制台','editor'))]);}
  if(action==='outline'||action==='draft'){
+  if(!await readNovelWork(db,g,n))return base('作品尚未初始化，请先回到编辑控制台点击「初始化」。',[row(button(i,'返回控制台','editor'))]);
   if(!validPage(page))return base('页码无效。',[back(i,'editor')]);
   const r=await command(env,i,action==='outline'?'今日大纲':'审稿',{'页码':page});
   const m=/第 (\d+)\/(\d+) 页/.exec(r.data.content),components=[];
@@ -258,9 +259,9 @@ export async function handleNovelPanelInteraction(env,i){
    if(p.action==='npc_submit'){
     const allowed=['搞笑','战败','反派','退场'],tokens=(v.permissions||'').trim().split(/[\s,，、]+/).filter(Boolean);
     if(tokens.some(t=>!allowed.includes(t)))return base('演绎许可只能填写：搞笑、战败、反派、退场。留空表示全部不允许。',[back(i,'card')]);
-    const values={'角色名':v.alias,'性格':v.personality,'语气':v.voice,'身份':v.role};for(const t of allowed)values[t]=tokens.includes(t);
+    const values={'角色名':v.alias,'性格':v.personality,'语气':v.voice,'身份':v.role,'预期版本':p.arg==='0'?'new':p.arg};for(const t of allowed)values[t]=tokens.includes(t);
     const r=await command(env,i,'参演',values);
-    const next=await renderNovelPanel(env,i,'card');return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
+    const next=await renderNovelPanel(env,i,'card');const text=r.data.content.includes('novel_npc_revision_changed')?'人物卡已更新，这份旧表单未保存。请重新打开修订。':r.data.content;return {...next,content:clip(text+'\n\n'+next.content,1950)};
    }
    return base('无效表单。',[back(i)]);
   }
