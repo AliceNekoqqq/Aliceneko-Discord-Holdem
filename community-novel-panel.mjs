@@ -27,7 +27,9 @@ const pager=(i,action,page,total)=>row(button(i,'上一页',action,page-1,2,page
 const select=(i,action,options,placeholder)=>row({type:3,custom_id:cid(i,action),placeholder,min_values:1,max_values:1,options});
 const option=(label,value,description)=>({label:safe(label,100),value:String(value),...(description?{description:safe(description,100)}:{})});
 function parse(i){
- const m=/^novel-panel:(\d{17,20}):([a-z_]{1,24}):([a-zA-Z0-9_-]{1,48})$/.exec(i.data?.custom_id||'');
+ // Leave room for a 20-digit owner and approve_yes within Discord's 100-character limit.
+ const m=/^novel-panel:(\d{17,20}):([a-z_]{1,24}):([a-zA-Z0-9_-]{1,55})$/.exec(i.data?.custom_id||'');
+ if(m&&m[3].length>48&&!/^(approve|reject)(_yes)?$/.test(m[2]))return null;
  return m&&m[1]===uid(i)?{action:m[2],arg:m[3]}:null;
 }
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
@@ -262,7 +264,7 @@ async function renderPanel(env,i,action='home',arg='0'){
    const j=await readNovelDraft(db,g,n).catch(()=>null);
    if(j?.status==='draft'&&r.data.content.includes(j.jobId)){let valid=false;try{parseChapter(j.raw);valid=true;}catch{}
     components.push(row(button(i,'批准当前稿件','approve',j.jobId,3,!valid),button(i,'退回','reject',j.jobId,4)));
-   }else if(j&&['blocked','unknown','needs_revision'].includes(j.status))components.push(row(button(i,'退回失败任务','reject',j.jobId,4)));
+   }else if(j&&['blocked','unknown','needs_revision'].includes(j.status))components.push(row(button(i,j.status==='needs_revision'?'退回截断稿':'退回失败任务','reject',j.jobId,4)));
   }
   components.push(row(button(i,'刷新',action,page),button(i,'返回控制台','editor')));
   return base(r.data.content,components);
