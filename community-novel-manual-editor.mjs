@@ -7,6 +7,7 @@ import {parseDailyPlan} from './community-novel-planning.mjs';
 import {readEditorialStatus,runEditorialTick} from './community-novel-editorial.mjs';
 import {isCastJobCurrent} from './community-novel-cast.mjs';
 import {fitGameReference} from './community-novel-delta-reference.mjs';
+import {trimContinuityForBudget} from './community-novel-continuity.mjs';
 const ENABLED=(env,g)=>env.COMMUNITY_NOVEL_ENABLED==='1'&&env.CHAT_DB&&g===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&/^\d{17,20}$/.test(g||'');
 const scopeCount=(db,g,n)=>db.prepare('SELECT COUNT(*) AS count FROM community_novel_cast_jobs WHERE guild_id=? AND novel_id=?').bind(g,n).first();
 const sourceRow=(db,job)=>db.prepare('SELECT id,brief,status,draft,error FROM ai_writing_jobs WHERE id=?').bind(job).first();
@@ -68,6 +69,7 @@ export async function runManualEditorTick(env){
    if(payload.length>24000){data.historical_memory={chapters:[],rewards:[]};payload=JSON.stringify(data);}
    if(payload.length>24000&&data.previous){data.previous={...data.previous,tail:''};payload=JSON.stringify(data);}
    if(payload.length>24000){data.recent_rewards=[];payload=JSON.stringify(data);}
+   if(payload.length>24000&&data.continuity){trimContinuityForBudget(data,23700);payload=JSON.stringify(data);}
    if(payload.length>24000){const fitted=fitGameReference(data,hints,24000);if(!fitted)throw Error('invalid_manual_budget');payload=JSON.stringify(fitted);}
   }catch{return stopPlan(db,g,n,m,p,'blocked','invalid_manual_plan');}
   const r=await db.batch([
@@ -89,7 +91,7 @@ const states={queued:'已排队',requesting:'正在请求',draft:'已返回',pla
 const label=s=>states[s]||s||'尚未开始';
 export function formatManualEditorStatus(s){
  if(!s)return '当前没有完整写稿任务。';
- const reason={manual_review_pass:'独立审稿通过，请人工检查并决定。',revision_limit:'已达一次自动返修上限，请人工决定。',editorial_risk:'审稿发现必须由人工决定的风险。',npc_consent_review:'涉及 NPC 授权，必须人工检查演绎。',novel_cast_changed:'人物授权已经变化，旧稿不得批准。',invalid_candidate:'正文结构无效，请人工处理。'};
+ const reason={manual_review_pass:'独立审稿通过，请人工检查并决定。',revision_limit:'已达一次自动返修上限，请人工决定。',editorial_risk:'审稿发现必须由人工决定的风险。',npc_consent_review:'涉及 NPC 授权，必须人工检查演绎。',novel_cast_changed:'人物授权已经变化，旧稿不得批准。',invalid_candidate:'正文结构无效，请人工处理。',continuity_metadata_missing:'模型漏填伏笔字段；人工通过将仅保存正文及原档案，不新增伏笔。',continuity_candidate_invalid:'本章伏笔编号、证据或版本核验未通过，请退回重写；稿件与旧账本保留。'};
  const lines=['## 第 '+s.chapter+' 章 · 完整写稿','策划：'+label(s.planStatus),'正文：'+label(s.writerStatus)+(s.revised?'（返修稿）':''),'独立审稿：'+label(s.reviewStatus)+(s.reviewVerdict?' / '+({pass:'通过',revise:'建议返修',human:'人工决定'}[s.reviewVerdict]||s.reviewVerdict):''),s.phase==='human'?'等待人工决定 · 不会自动批准或发布。':s.phase==='failed'?'策划失败 · 原任务保留，须人工退回，不自动重试。':'按已确认步骤推进 · 排队或请求中须等待结果，不会自动批准或发布。'];
  if(s.reason)lines.push(reason[s.reason]||'处理原因：'+s.reason);
  if(s.planError||s.writerError||s.reviewError)lines.push('接口错误：'+[s.planError,s.writerError,s.reviewError].filter(Boolean).join(' / '));
