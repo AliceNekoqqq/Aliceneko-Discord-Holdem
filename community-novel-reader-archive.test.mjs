@@ -6,9 +6,10 @@ import {previewReaderArchive,readReaderArchivePreview,approveReaderArchive,hideR
 const gid='12345678901234567',forum='22345678901234567',editor='32345678901234567',reader='42345678901234567';
 const otherGuild='12345678901234568',otherForum='22345678901234568';
 function setup(){
- const sqlite=new DatabaseSync(':memory:'),log=[];let tail=Promise.resolve();
+ const sqlite=new DatabaseSync(':memory:'),log=[],proofBindings=[];let tail=Promise.resolve();
+ sqlite.exec('PRAGMA temp_store=MEMORY');
  sqlite.exec("CREATE TABLE community_novel_chapters(guild_id TEXT,novel_id TEXT,chapter_no INTEGER,job_id TEXT,title TEXT,body TEXT,PRIMARY KEY(guild_id,novel_id,chapter_no)); CREATE TABLE community_novel_publications(guild_id TEXT,novel_id TEXT,chapter_no INTEGER,forum_id TEXT,status TEXT,thread_id TEXT,message_id TEXT,updated_at INTEGER,PRIMARY KEY(guild_id,novel_id,chapter_no));");
- const db={prepare(sql){log.push(sql);let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){const run=tail.then(async()=>{sqlite.exec('BEGIN');try{const result=[];for(const stmt of statements)result.push(await stmt.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}});tail=run.catch(()=>{});return run;}};
+ const db={prepare(sql){log.push(sql);let args=[];return {bind(...a){args=a;if(sql.startsWith('WITH parts(data)'))proofBindings.push({count:a.length,maxBytes:Math.max(...a.map(v=>typeof v==='string'?Buffer.byteLength(v):0)),jsonBytes:Buffer.byteLength(JSON.stringify(a)),sqlBytes:Buffer.byteLength(sql)});return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){const run=tail.then(async()=>{sqlite.exec('BEGIN');try{const result=[];for(const stmt of statements)result.push(await stmt.run());sqlite.exec('COMMIT');return result;}catch(e){try{sqlite.exec('ROLLBACK')}catch{};throw e;}});tail=run.catch(()=>{});return run;}};
  const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:gid,COMMUNITY_NOVEL_FORUM_ID:forum,DEVELOPER_DISCORD_USER_ID:editor};
  const interaction=(id=reader,options={})=>({guild_id:gid,channel_id:forum,member:{user:{id}},...options});
  const ed=interaction(editor),rd=interaction();
@@ -16,7 +17,7 @@ function setup(){
   sqlite.prepare('INSERT INTO community_novel_chapters VALUES(?,?,?,?,?,?)').run(g,novel,n,'job-'+n,'第'+n+'章','正文开始。'+quote(n)+'。正文结束。');
   sqlite.prepare('INSERT INTO community_novel_publications VALUES(?,?,?,?,?,?,?,?)').run(g,novel,n,f,status,thread,message,100+n);
  }
- return {sqlite,db,log,env,ed,rd,add,interaction};
+ return {sqlite,db,log,proofBindings,env,ed,rd,add,interaction};
 }
 const quote=n=>'苏幽璃目光坚定，迈出第'+n+'步。🪄';
 const select=(n,q=quote(n))=>({chapterNo:n,quote:q});
@@ -209,7 +210,7 @@ test('missing proof table or missing proof rows fails closed without reader migr
  assert.equal((await listReaderArchive(env,rd)).total,0);
 });
 test('maximum recap range and Unicode quote/body limits retain every exact source without leaking whole bodies',async()=>{
- const {env,ed,rd,add,sqlite}=setup();
+ const {env,ed,rd,add,sqlite,proofBindings}=setup();
  const selections=[];
  for(let n=1;n<=30;n++){
   const q='🪄'.repeat(150)+'第'+String(n).padStart(2,'0')+'章节原文摘录记载';
@@ -220,9 +221,54 @@ test('maximum recap range and Unicode quote/body limits retain every exact sourc
  const p=await previewReaderArchive(env,ed,{kind:'recap',selections});assert.equal(p.refs.length,30);
  assert.equal(await approveReaderArchive(env,ed,p.id),true);
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_archive_source_proofs').get().n,30);
+ assert.equal(proofBindings.length,1);const metrics=proofBindings[0];assert.ok(metrics.count<=100&&metrics.maxBytes<=1000000&&metrics.jsonBytes+metrics.sqlBytes<2000000);
+ console.log('archive maximal 30-source proof binding byte counts',JSON.stringify(metrics));
  const final=await readReaderArchive(env,rd,p.id,{offset:29});assert.equal(final.total,30);
  assert.equal(final.refs.length,1);assert.equal(final.refs[0].quote,selections[29].quote);
  assert.doesNotMatch(JSON.stringify(final),/甲{10}|body_snapshot|proofId/);
  sqlite.prepare('UPDATE community_novel_chapters SET body=replace(body,?,?) WHERE chapter_no=30').run('甲','乙');
  assert.equal(await readReaderArchive(env,rd,p.id,{offset:0}),null);
+});
+
+test('two-source interleave cannot commit first-chapter orphan, and a pre-existing shared proof is untouched',async()=>{
+ for(const shared of [false,true]){
+  const {db,env,ed,rd,add,sqlite}=setup();add(1);add(2);
+  let existing=null;
+  if(shared){existing=await previewReaderArchive(env,ed,hi(1));assert.equal(await approveReaderArchive(env,ed,existing.id),true);}
+  const original=db.batch.bind(db);let batches=0,tampered=false;
+  db.batch=async statements=>{
+   if(++batches===2){
+    sqlite.prepare("UPDATE community_novel_publications SET status='withdrawn' WHERE chapter_no=2").run();
+    tampered=true;
+   }
+   return original(statements);
+  };
+  await assert.rejects(previewReaderArchive(env,ed,recap(1,2)),/preview_unavailable/);
+  assert.equal(tampered,true);
+  const count=shared?1:0;
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_reader_archive').get().n,count);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_archive_source_proofs').get().n,count);
+  if(existing)assert.notEqual(await readReaderArchive(env,rd,existing.id),null);
+ }
+});
+test('a conflicting pre-existing proof fails closed without writing unrelated proof or deleting old records',async()=>{
+ const {env,ed,rd,add,sqlite}=setup();add(1);add(2);
+ const p=await previewReaderArchive(env,ed,hi(1));await approveReaderArchive(env,ed,p.id);
+ sqlite.prepare('UPDATE community_novel_archive_source_proofs SET body_snapshot=?').run('错误证明，应原样保留。');
+ await assert.rejects(previewReaderArchive(env,ed,recap(1,2)),/preview_unavailable/);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_archive_source_proofs').get().n,1);
+ assert.equal(sqlite.prepare('SELECT body_snapshot FROM community_novel_archive_source_proofs').get().body_snapshot,'错误证明，应原样保留。');
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_reader_archive').get().n,1);
+ assert.equal(await readReaderArchive(env,rd,p.id),null);
+});
+test('pathological escaped-body transport budget fails before any archive schema/proof write',async()=>{
+ const {env,ed,add,sqlite,proofBindings}=setup();const selections=[];
+ for(let n=1;n<=30;n++){
+  add(n);const q=quote(n),body=q+'\u0001'.repeat(20000-q.length);assert.equal(body.length,20000);
+  sqlite.prepare('UPDATE community_novel_chapters SET body=? WHERE chapter_no=?').run(body,n);
+  selections.push(select(n));
+ }
+ await assert.rejects(previewReaderArchive(env,ed,{kind:'recap',selections}),/archive_proof_budget/);
+ assert.equal(proofBindings.length,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'community_novel_%archive%'").get().n,0);
 });
