@@ -90,7 +90,7 @@ const label=s=>states[s]||s||'尚未开始';
 export function formatManualEditorStatus(s){
  if(!s)return '当前没有完整写稿任务。';
  const reason={manual_review_pass:'独立审稿通过，请人工检查并决定。',revision_limit:'已达一次自动返修上限，请人工决定。',editorial_risk:'审稿发现必须由人工决定的风险。',npc_consent_review:'涉及 NPC 授权，必须人工检查演绎。',novel_cast_changed:'人物授权已经变化，旧稿不得批准。',invalid_candidate:'正文结构无效，请人工处理。'};
- const lines=['## 第 '+s.chapter+' 章 · 完整写稿','策划：'+label(s.planStatus),'正文：'+label(s.writerStatus)+(s.revised?'（返修稿）':''),'独立审稿：'+label(s.reviewStatus)+(s.reviewVerdict?' / '+({pass:'通过',revise:'建议返修',human:'人工决定'}[s.reviewVerdict]||s.reviewVerdict):''),s.phase==='human'?'等待人工决定 · 不会自动批准或发布。':s.phase==='failed'?'策划失败 · 原任务保留，须人工退回，不自动重试。':'按已确认步骤推进 · 不会自动批准或发布。'];
+ const lines=['## 第 '+s.chapter+' 章 · 完整写稿','策划：'+label(s.planStatus),'正文：'+label(s.writerStatus)+(s.revised?'（返修稿）':''),'独立审稿：'+label(s.reviewStatus)+(s.reviewVerdict?' / '+({pass:'通过',revise:'建议返修',human:'人工决定'}[s.reviewVerdict]||s.reviewVerdict):''),s.phase==='human'?'等待人工决定 · 不会自动批准或发布。':s.phase==='failed'?'策划失败 · 原任务保留，须人工退回，不自动重试。':'按已确认步骤推进 · 排队或请求中须等待结果，不会自动批准或发布。'];
  if(s.reason)lines.push(reason[s.reason]||'处理原因：'+s.reason);
  if(s.planError||s.writerError||s.reviewError)lines.push('接口错误：'+[s.planError,s.writerError,s.reviewError].filter(Boolean).join(' / '));
  if(s.plan){const c=s.plan.chapters[0];lines.push('','**本章大纲**',s.plan.arc,'目标：'+c.goal,...c.beats.map(b=>'· '+b),'结尾钩子：'+c.hook);}
