@@ -4,7 +4,7 @@ const schema=[
  "CREATE TABLE IF NOT EXISTS community_novel_branch_polls(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,options_json TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',winner INTEGER,opened_at INTEGER NOT NULL,closed_at INTEGER,PRIMARY KEY(guild_id,novel_id,chapter_no))",
  "CREATE TABLE IF NOT EXISTS community_novel_branch_votes(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,user_id TEXT NOT NULL,choice INTEGER NOT NULL CHECK(choice BETWEEN 1 AND 3),PRIMARY KEY(guild_id,novel_id,chapter_no,user_id))"
 ];
-export async function initBranchSchema(db){for(const sql of schema)await db.prepare(sql).run();}
+export async function initBranchSchema(db){await db.batch(schema.map(sql=>db.prepare(sql)));}
 const validId=v=>typeof v==='string'&&/^[\w-]{1,80}$/.test(v);
 function scope(g,n){if(!validId(g)||!validId(n))throw Error('invalid_scope');}
 export function normalizeBranchOptions(v){
