@@ -849,20 +849,21 @@ test('signed Discord review callback promptly acknowledges slow D1 without expos
  const env={CHAT_DB:db,DISCORD_APPLICATION_ID:APP,DISCORD_PUBLIC_KEY:Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('hex'),COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,DEVELOPER_DISCORD_USER_ID:U};
  const patched=[];t.mock.method(globalThis,'fetch',async(url,o)=>{assert.match(String(url),/^https:\/\/discord.com\/api\/v10\/webhooks\//);assert.equal(o.method,'PATCH');patched.push(JSON.parse(o.body));return Response.json({});});
  const pending=[];
- async function click(user=U,flags=64){
-  const i={id:'1',application_id:APP,channel_id:C,guild_id:G,token:'fixture-only',member:{user:{id:user}},type:3,data:{custom_id:'novel-panel:'+U+':draft:1'},message:{flags}};
+ async function click(user=U,flags=64,slash=false){
+  const i={id:'1',application_id:APP,channel_id:C,guild_id:G,token:'fixture-only',member:{user:{id:user}},type:slash?2:3,...(slash?{data:{name:'ai',options:[{name:'小说',options:[{name:'审稿'}]}]}}:{data:{custom_id:'novel-panel:'+U+':draft:1'},message:{flags}})};
   const ts=String(Math.floor(Date.now()/1000)),body=JSON.stringify(i),sig=Buffer.from(await crypto.subtle.sign('Ed25519',keys.privateKey,new TextEncoder().encode(ts+body))).toString('hex');
   const res=await worker.fetch(new Request('https://fixture.test/interactions',{method:'POST',body,headers:{'X-Signature-Ed25519':sig,'X-Signature-Timestamp':ts}}),env,{waitUntil(p){pending.push(p)}});
   assert.equal(res.status,200);return res.json();
  }
- queries=0;const fast=await click();assert.equal(fast.type,7);assert.equal(queries,1);assert.match(fast.data.embeds[0].description,/原稿测试/);
+ queries=0;const fast=await click();assert.equal(fast.type,4);assert.match(fast.data.content,/正在读取原稿/);await Promise.all(pending);assert.equal(queries,1);assert.match(patched[0].content,/原稿测试/);assert.ok(patched[0].components.length);pending.length=0;patched.length=0;
  let release;gate=new Promise(r=>{release=r});queries=0;let timer;
  try{
   const fallback=await Promise.race([click(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('review acknowledgement exceeded deadline reserve')),600);})]);
-  assert.equal(fallback.type,7);assert.match(fallback.data.embeds[0].description,/正在读取原稿/);assert.ok(fallback.data.components.flatMap(x=>x.components).some(x=>x.label==='重试读取'));
+  assert.equal(fallback.type,4);assert.match(fallback.data.content,/正在读取原稿/);
   assert.equal(queries,1);assert.equal(patched.length,0);
  }finally{clearTimeout(timer);release();gate=null;}
- await Promise.all(pending);assert.equal(patched.length,1);assert.match(patched[0].embeds[0].description,/原稿测试/);
+ await Promise.all(pending);assert.equal(patched.length,1);assert.match(patched[0].content,/原稿测试/);assert.ok(patched[0].components.length);pending.length=0;patched.length=0;
+ const slash=await click(U,0,true);assert.equal(slash.type,5);await Promise.all(pending);assert.match(patched[0].content,/原稿测试/);assert.ok(patched[0].components.length);pending.length=0;patched.length=0;
  queries=0;const denied=await click(C,0);assert.equal(denied.type===4||denied.type===5,true);await Promise.all(pending);assert.equal(queries,0);
  assert.doesNotMatch(JSON.stringify(denied),/原稿测试/);
  sqlite.close();
