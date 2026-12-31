@@ -8,6 +8,7 @@ import {prankPenaltyCommand,sendPrankPenalty} from './prank-penalty.mjs';
 import {NovelAIService,NOVELAI_OBJECT} from './novelai.mjs';
 import { readFile } from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
+import {createNovel,queueNovelChapter} from './community-novel.mjs';
 import {TavernService} from './tavern-service.mjs';
 import {TavernSlots} from './tavern-slots.mjs';
 import {TavernAuction,AUCTION_TIERS} from './tavern-auction.mjs';
@@ -835,4 +836,34 @@ test('novel Dot monitor route is disabled by default and authenticates before an
  const disabled=await worker.fetch(req(),{},context());assert.equal(disabled.status,404);
  const rejected=await worker.fetch(new Request(url),env,context());assert.equal(rejected.status,401);assert.equal(rejected.headers.get('Cache-Control'),'no-store');
  const authenticated=await worker.fetch(req(),env,context());assert.equal(authenticated.status,503);assert.deepEqual(await authenticated.json(),{error:'scope_unconfigured'});
+});
+
+test('signed Discord review callback promptly acknowledges slow D1 without exposing a draft before authorization',async t=>{
+ const U='123456789012345678',G='987654321098765432',C='234567890123456789',APP='345678901234567890';
+ const sqlite=new DatabaseSync(':memory:');let gate=null,queries=0;
+ const db={prepare(sql){let args=[];return {bind(...a){args=a;return this},async first(){queries++;if(gate)await gate;return sqlite.prepare(sql).get(...args)||null},async all(){return {results:sqlite.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}}}},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const stmt of statements)result.push(await stmt.run());sqlite.exec('COMMIT');return result}catch(e){sqlite.exec('ROLLBACK');throw e}}};
+ await createNovel(db,G,'soyo');const job=await queueNovelChapter(db,G,'soyo');
+ const raw=JSON.stringify({chapter:1,title:'私密长稿测试',body:'原稿测试。'.repeat(3000),canon:{summary:'测试',world:[],cast:[],threads:[]},preview:'下一章',reward_events:[],branch_options:['选项一测试','选项二测试','选项三测试']});
+ sqlite.prepare("UPDATE ai_writing_jobs SET status='draft',draft=? WHERE id=?").run(raw,job.jobId);
+ const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const env={CHAT_DB:db,DISCORD_APPLICATION_ID:APP,DISCORD_PUBLIC_KEY:Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('hex'),COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,DEVELOPER_DISCORD_USER_ID:U};
+ const patched=[];t.mock.method(globalThis,'fetch',async(url,o)=>{assert.match(String(url),/^https:\/\/discord.com\/api\/v10\/webhooks\//);assert.equal(o.method,'PATCH');patched.push(JSON.parse(o.body));return Response.json({});});
+ const pending=[];
+ async function click(user=U,flags=64){
+  const i={id:'1',application_id:APP,channel_id:C,guild_id:G,token:'fixture-only',member:{user:{id:user}},type:3,data:{custom_id:'novel-panel:'+U+':draft:1'},message:{flags}};
+  const ts=String(Math.floor(Date.now()/1000)),body=JSON.stringify(i),sig=Buffer.from(await crypto.subtle.sign('Ed25519',keys.privateKey,new TextEncoder().encode(ts+body))).toString('hex');
+  const res=await worker.fetch(new Request('https://fixture.test/interactions',{method:'POST',body,headers:{'X-Signature-Ed25519':sig,'X-Signature-Timestamp':ts}}),env,{waitUntil(p){pending.push(p)}});
+  assert.equal(res.status,200);return res.json();
+ }
+ queries=0;const fast=await click();assert.equal(fast.type,7);assert.equal(queries,1);assert.match(fast.data.embeds[0].description,/原稿测试/);
+ let release;gate=new Promise(r=>{release=r});queries=0;let timer;
+ try{
+  const fallback=await Promise.race([click(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('review acknowledgement exceeded deadline reserve')),600);})]);
+  assert.equal(fallback.type,7);assert.match(fallback.data.embeds[0].description,/正在读取原稿/);assert.ok(fallback.data.components.flatMap(x=>x.components).some(x=>x.label==='重试读取'));
+  assert.equal(queries,1);assert.equal(patched.length,0);
+ }finally{clearTimeout(timer);release();gate=null;}
+ await Promise.all(pending);assert.equal(patched.length,1);assert.match(patched[0].embeds[0].description,/原稿测试/);
+ queries=0;const denied=await click(C,0);assert.equal(denied.type===4||denied.type===5,true);await Promise.all(pending);assert.equal(queries,0);
+ assert.doesNotMatch(JSON.stringify(denied),/原稿测试/);
+ sqlite.close();
 });
