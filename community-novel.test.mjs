@@ -15,7 +15,7 @@ import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './co
 import {renderNovelPanel,handleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
 import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemReply} from './community-novel-system-chat.mjs';
-import {mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
+import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
 import {parseDailyPlan,readDailyPlan,PLAN_PURPOSE} from './community-novel-planning.mjs';
 import {runEditorialTick,parseEditorialReview,readEditorialStatus,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
@@ -488,7 +488,11 @@ test('forum initialization is explicit and idempotent, preserves existing pin, a
  const tick=()=>runManagedForumTick(env,{fetcher});
  assert.equal((await tick()).status,'inactive_or_busy');assert.equal(sent.length,0);
  await setManagedForum(env,G,true);assert.equal((await tick()).status,'tags_updated');assert.equal(forum.available_tags.length,7);
- s.setForeignPin(true);for(let i=0;i<12;i++)await tick();
+ s.setForeignPin(true);
+ for(const slot of ['home','cast','proposals','rewards']){
+  const created=await tick();assert.equal(created.slot,slot);assert.equal(created.status,'published');
+ }
+ for(let i=0;i<8;i++)await tick();
  const state=await readManagedForum(env,G);assert.equal(state.posts.length,4);assert.equal(sent.length,4);
  assert.equal((await tick()).status,'pin_preserved');assert(edits.length>0);
  assert.equal(state.posts.find(p=>p.slot==='home').status,'published');
@@ -694,9 +698,15 @@ test('button walkthrough: a new editor initializes, generates, reviews, publishe
  for(const label of ['连载状态','今日大纲','审稿']){const p=await click(e,label);e=await click(p,'返回控制台');}
  let empty=await click(e,'生成下一章');assert.match(empty.content,/初始化/);let init=await click(e,'初始化');assert.match(init.content,/已就绪/);e=await click(init,'返回');
  let admin=await click(e,'论坛初始化与维护');assert.ok(pick(admin,'暂停维护').disabled);let start=await click(admin,'初始化／启用');admin=await click(start,'取消');assert.equal((await readManagedForum(env,G)).enabled,false);
- start=await click(admin,'初始化／启用');admin=await click(await click(start,'确认'),'返回');assert.equal((await readManagedForum(env,G)).enabled,true);assert.ok(pick(admin,'初始化／启用').disabled);
- const refresh=await click(admin,'执行一次维护');assert.match(refresh.content,/published/);admin=await click(refresh,'返回');const pause=await click(admin,'暂停维护');admin=await click(await click(pause,'确认'),'返回');assert.equal((await readManagedForum(env,G)).enabled,false);
- const retry=await click(admin,'解除明确失败锁');admin=await click(await click(retry,'确认'),'返回');e=await click(admin,'返回');
+ start=await click(admin,'初始化／启用');admin=await click(start,'确认');
+ assert.equal((await readManagedForum(env,G)).enabled,true);assert.ok(pick(admin,'初始化／启用').disabled);
+ assert.match(admin.content,/常驻帖 0\/4/);assert.match(admin.content,/暂无记录/);
+ admin=await click(admin,'刷新进度');assert.equal(postCount,0);
+ admin=await click(admin,'立即维护');assert.match(admin.content,/常驻帖 1\/4/);assert.match(admin.content,/手动 · 小说大厅 · 已创建/);
+ let logs=await click(admin,'查看运行日志');assert.match(logs.content,/手动 · 小说大厅 · 已创建/);
+ logs=await click(logs,'刷新日志');admin=await click(logs,'返回进度');assert.equal(postCount,1);
+ const pause=await click(admin,'暂停维护');admin=await click(pause,'确认');assert.equal((await readManagedForum(env,G)).enabled,false);
+ assert.ok(pick(admin,'立即维护').disabled);assert.ok(pick(admin,'解除明确失败锁').disabled);e=await click(admin,'返回');
  let gen=await click(e,'生成下一章');e=await click(gen,'取消');assert.equal(await readNovelDraft(db,G,'soyo'),null);
  gen=await click(e,'生成下一章');const queued=await click(gen,'确认');assert.match(queued.content,/已排队/);let j=await readNovelDraft(db,G,'soyo');assert.equal(j.status,'queued');
  e=await click(queued,'返回');let draft=await click(e,'审稿');assert.match(draft.content,/queued/);assert.ok(!draft.components.flatMap(r=>r.components).some(b=>b.label==='批准当前稿件'));
@@ -772,4 +782,59 @@ test('edge walkthrough: failed vs uncertain publish, retry lock, tie, stale NPC 
  const now=await getNpc(db,G,'soyo',T);assert.equal(now.status,'active');assert.match(now.profile,/最新版本/);assert.match(overwritten.content,/旧表单未保存/);assert.notEqual(now.revision,pending.revision);
  console.log('EDGE_WALKTHROUGH',actions.length,'clicks; stale NPC form rejected');
  }finally{globalThis.fetch=original;}
+});
+
+const forumEditor={type:3,guild_id:G,channel_id:F,member:{user:{id:M}}};
+const monitor=(env,action='forum_admin')=>renderNovelPanel(env,forumEditor,action);
+test('maintenance diagnostics capture pre-post failures without response text or cross-forum data',async()=>{
+ const {env,fetcher,forum}=await managedSetup();await setManagedForum(env,G,true);
+ const deny=async(url,o)=>o.method==='GET'?fetcher(url,o):Response.json({code:50013,message:'sensitive detail'},{status:403});
+ const r=await runManagedForumTick(env,{fetcher:deny});
+ assert.equal(r.status,'tags_blocked');assert.equal(r.error,'discord_http_403_50013');
+ let view=await monitor(env);assert.match(view.content,/0\/4/);assert.match(view.content,/更新标签失败.*403.*50013.*管理频道/);
+ assert.equal(view.flags,64);assert.deepEqual(view.allowed_mentions.parse,[]);
+ const other={...env,COMMUNITY_NOVEL_FORUM_ID:T};
+ assert.equal((await readForumProgress(other,G)).runs.length,0);
+ const forbidden=await renderNovelPanel(env,{...forumEditor,member:{user:{id:T}}},'forum_logs');
+ assert.match(forbidden.content,/权限/);
+ const forged=await handleNovelPanelInteraction(env,{...forumEditor,member:{user:{id:T}},data:{custom_id:'novel-panel:'+M+':forum_logs:0'}});
+ assert.match(forged.content,/不属于你/);
+ forum.type=0;await runManagedForumTick(env,{fetcher});
+ assert.match((await monitor(env)).content,/论坛类型/);
+ await runManagedForumTick(env,{fetcher:async()=>{throw Error('sensitive detail')}});
+ const state=await readForumProgress(env,G);assert.equal(state.leaseUntil,0);assert.equal(state.runs.length,3);
+ assert.doesNotMatch(JSON.stringify(state.runs),/sensitive detail/);
+ assert.match((await monitor(env,'forum_logs')).content,/维护中断/);
+});
+test('maintenance log is bounded and scoped, stale cron is visible even after manual ticks',async()=>{
+ const {env,fetcher,sqlite}=await managedSetup();await setManagedForum(env,G,true);
+ const now=Date.now()-400000;
+ for(let j=0;j<23;j++)await runManagedForumTick(env,{now:now+j,fetcher,manual:j===22});
+ const s=await readForumProgress(env,G);
+ assert.equal(s.runs.length,20);assert.equal(s.runs[0].started_at,now+22);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM community_novel_forum_runs').get().n,20);
+ sqlite.prepare("INSERT INTO community_novel_forum_posts(guild_id,forum_id,slot,status,updated_at) VALUES(?,?,'poll-9','published',?)").run(G,F,now);
+ const page=await monitor(env);assert.match(page.content,/常驻帖 4\/4.*100%/);assert.match(page.content,/剧情投票帖 · 已创建 1/);
+ assert.match(page.content,/最近定时执行.*触发器/);assert.match(page.content,/discord.com\/channels/);
+ assert.equal((await monitor(env,'forum_logs')).content.match(/<t:/g).length,10);
+});
+test('busy forum refuses a competing maintenance run, unknown delivery stays protected after retry',async()=>{
+ const s=await managedSetup(),{env,fetcher,sent}=s;await setManagedForum(env,G,true);
+ await runManagedForumTick(env,{fetcher});
+ let observed=false;s.setUnknown(true);
+ await runManagedForumTick(env,{fetcher:async(url,o)=>{
+  if(o.method==='POST'){
+   const page=await monitor(env);
+   assert.ok(page.components.flatMap(r=>r.components).find(b=>b.label==='立即维护').disabled);
+   assert.equal((await runManagedForumTick(env,{fetcher})).status,'inactive_or_busy');observed=true;
+  }
+  return fetcher(url,o);
+ }});
+ assert.ok(observed);s.setUnknown(false);s.setReject(true);await runManagedForumTick(env,{fetcher});
+ const page=await monitor(env);assert.match(page.content,/不会自动重发/);assert.match(page.content,/403/);
+ const retry=await monitor(env,'forum_retry');
+ const id=retry.components.flatMap(r=>r.components).find(b=>b.label==='确认').custom_id;
+ const done=await handleNovelPanelInteraction(env,{...forumEditor,data:{custom_id:id}});
+ assert.match(done.content,/已解除 1 项/);assert.match(done.content,/结果未知/);
+ assert.equal(sent.length,2);assert.equal((await readForumProgress(env,G)).runs.length,3);
 });
