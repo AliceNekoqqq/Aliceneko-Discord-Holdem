@@ -32,7 +32,7 @@ export async function novelSystemPublicContext(env,g,now=Date.now()){
  const c=latest?await readNovelChapter(env.CHAT_DB,g,'soyo',latest.chapter_no):null;
  const p=latest?await readBranchPoll(env.CHAT_DB,g,'soyo',latest.chapter_no+1):null;
  const status=await publicSerialStatus(env,g,now,p);
- return {published:chapters.total,chapters:chapters.rows.map(x=>({chapter:x.chapter_no,title:x.title})),latestExcerpt:clip(c?.body,900),publicPreview:clip(c?.preview,300),rewards:rewards.rows.map(({chapter_no,kind,name,detail})=>({chapter:chapter_no,kind,name,detail})),poll:p?{chapter:p.chapter,status:p.status,options:p.options,counts:p.counts,winner:p.winner}:null,status};
+ return {published:chapters.total,chapters:chapters.rows.map(x=>({chapter:x.chapter_no,title:x.title})),latestExcerpt:clip(c?.body,900),publicPreview:p?clip(c?.preview,300):'',rewards:rewards.rows.map(({chapter_no,kind,name,detail})=>({chapter:chapter_no,kind,name,detail})),poll:p?{chapter:p.chapter,status:p.status,options:p.options,counts:p.counts,winner:p.winner}:null,status};
 }
 export function novelSystemInput(text){
  return clip(String(text??'').replace(/<[@#][!&]?\d+>/g,'[提及]').replace(/\b\d{17,20}\b/g,'[标识已隐藏]'),1000).trim()||'你好，系统。';
