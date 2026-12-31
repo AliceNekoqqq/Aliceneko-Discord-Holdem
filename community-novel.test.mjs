@@ -1182,7 +1182,20 @@ test('manual independent review failures preserve the exact manuscript and never
  assert.equal((await readNovelDraft(db,G,'soyo')).raw,make());
  assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(calls,3);
  assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
- assert.equal(await rejectNovelDraft(db,G,'soyo',j.jobId),true);
+ const owner={...env,DEVELOPER_DISCORD_USER_ID:M},i={type:3,guild_id:G,channel_id:F,member:{user:{id:M}}};
+ await assert.rejects(approveNovelChapter(db,G,'soyo',j.jobId,make()),/manual_editor_override_required/);
+ await assert.rejects(approveNovelChapter(db,G,'soyo',j.jobId,make(),{manualOverrideReason:'wrong_reason'}),/manual_editor_override_required/);
+ const slash=await handleNovelCommand(owner,{...i,type:2,data:{options:[{name:'小说',options:[{name:'通过',options:[{name:'任务',value:j.jobId}]}]}]}});assert.match(slash.data.content,/必须从「审稿」按钮/);
+ const pick=(p,label)=>p.components.flatMap(r=>r.components).find(b=>b.label===label);
+ const click=async(custom_id)=>handleNovelPanelInteraction(owner,{...i,data:{custom_id}});
+ const draft=await renderNovelPanel(owner,i,'draft',1),approve=pick(draft,'批准当前稿件');assert.ok(approve&&!approve.disabled);
+ const warning=await click(approve.custom_id);assert.match(warning.content,/此次批准是人工决定/);
+ const confirm=pick(warning,'确认');assert.match(confirm.custom_id,/approve_override_yes/);
+ const normal=await click(approve.custom_id.replace(':approve:',':approve_yes:'));assert.doesNotMatch(normal.content,/已写入正式小说档案/);
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+ const result=await click(confirm.custom_id);assert.match(result.content,/已人工批准/);assert.equal((await listNovelChapters(db,G,'soyo')).length,1);
+ const repeat=await click(confirm.custom_id);assert.match(repeat.content,/稿件或风险提示已变化/);
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,1);
  assert.equal((await runManualEditorTick(env)).status,'idle');
 });
 test('manual revision lineage cannot generate a second revision even when the second reviewer requests it',async()=>{
