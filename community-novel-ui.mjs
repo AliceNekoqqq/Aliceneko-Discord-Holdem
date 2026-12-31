@@ -65,14 +65,14 @@ function pageText(text,page,header){
 // Single read-only snapshot: current chapter, pending draft, exact cast authorization and editorial result.
 // Initialized novels never issue DDL or a series of separate database calls merely to render a page.
 export async function readNovelReviewSnapshot(db,guild,id){
- const query=()=>db.prepare(`SELECT w.chapter_no,w.pending_job,j.id AS job_id,j.status,j.draft,j.error,cj.version AS job_cast_version,COALESCE(cv.version,0) AS cast_version,rv.review_job_id,rj.status AS review_status,rj.draft AS review_draft,me.phase AS manual_phase,me.reason AS manual_reason FROM community_novels w LEFT JOIN ai_writing_jobs j ON j.id=w.pending_job LEFT JOIN community_novel_cast_jobs cj ON cj.job_id=j.id AND cj.guild_id=w.guild_id AND cj.novel_id=w.id LEFT JOIN community_novel_cast_versions cv ON cv.guild_id=w.guild_id AND cv.novel_id=w.id LEFT JOIN community_novel_reviews rv ON rv.source_job_id=j.id AND rv.guild_id=w.guild_id AND rv.novel_id=w.id LEFT JOIN ai_writing_jobs rj ON rj.id=rv.review_job_id LEFT JOIN community_novel_manual_edits me ON me.guild_id=w.guild_id AND me.novel_id=w.id AND (me.source_job_id=j.id OR EXISTS(SELECT 1 FROM community_novel_reviews mr WHERE mr.guild_id=me.guild_id AND mr.novel_id=me.novel_id AND mr.source_job_id=me.source_job_id AND mr.revision_job_id=j.id)) WHERE w.guild_id=? AND w.id=?`).bind(guild,id).first();
+ const query=()=>db.prepare(`SELECT w.chapter_no,w.pending_job,j.id AS job_id,j.status,j.draft,j.error,CASE WHEN json_valid(j.brief) THEN json_extract(j.brief,'$.continuity.schema_version') ELSE NULL END AS continuity_version,cj.version AS job_cast_version,COALESCE(cv.version,0) AS cast_version,rv.review_job_id,rj.status AS review_status,rj.draft AS review_draft,me.phase AS manual_phase,me.reason AS manual_reason FROM community_novels w LEFT JOIN ai_writing_jobs j ON j.id=w.pending_job LEFT JOIN community_novel_cast_jobs cj ON cj.job_id=j.id AND cj.guild_id=w.guild_id AND cj.novel_id=w.id LEFT JOIN community_novel_cast_versions cv ON cv.guild_id=w.guild_id AND cv.novel_id=w.id LEFT JOIN community_novel_reviews rv ON rv.source_job_id=j.id AND rv.guild_id=w.guild_id AND rv.novel_id=w.id LEFT JOIN ai_writing_jobs rj ON rj.id=rv.review_job_id LEFT JOIN community_novel_manual_edits me ON me.guild_id=w.guild_id AND me.novel_id=w.id AND (me.source_job_id=j.id OR EXISTS(SELECT 1 FROM community_novel_reviews mr WHERE mr.guild_id=me.guild_id AND mr.novel_id=me.novel_id AND mr.source_job_id=me.source_job_id AND mr.revision_job_id=j.id)) WHERE w.guild_id=? AND w.id=?`).bind(guild,id).first();
  let r;try{r=await query();}catch(e){if(!/no such table/i.test(String(e?.message||'')))throw e;if(/no such table:\s*community_novels\b/i.test(String(e.message)))return {initialized:false,job:null,editorial:null};await initNovelSchema(db);r=await query();}
  if(!r)return {initialized:false,job:null,editorial:null};
  if(!r.pending_job)return {initialized:true,job:null,editorial:null};
  if(!r.job_id)throw Error('novel_job_missing');
  let report=null;if(r.review_status==='draft'){try{report=parseEditorialReview(r.review_draft);}catch{}}
  const editorial=r.review_job_id?{status:r.review_status||'unknown',report}:null;
- return {initialized:true,job:{jobId:r.job_id,status:r.status,raw:r.draft,error:r.error,chapterNo:Number(r.chapter_no)+1,manualPhase:r.manual_phase||null,manualReason:r.manual_reason||null,castCurrent:r.job_cast_version!=null&&Number(r.job_cast_version)===Number(r.cast_version)},editorial};
+ return {initialized:true,job:{jobId:r.job_id,status:r.status,raw:r.draft,error:r.error,chapterNo:Number(r.chapter_no)+1,manualPhase:r.manual_phase||null,manualReason:r.manual_reason||null,tracked:Number(r.continuity_version)===1,castCurrent:r.job_cast_version!=null&&Number(r.job_cast_version)===Number(r.cast_version)},editorial};
 }
 // Read and render the exact same pending job snapshot for slash commands and buttons.
 // No repeated schema initialization or re-reading the draft just to decide which buttons to show.
@@ -82,8 +82,8 @@ export async function readNovelReviewPage(db,guild,id,page=1){
  if(!j)return {reply:reply('没有待审核任务。'),job:null,valid:false};
  let p=null,valid=false;
  if(['draft','needs_revision'].includes(j.status)){
-  try{p=parseChapter(j.raw);}catch{}
-  if(p&&p.chapter===j.chapterNo)valid=j.castCurrent&&(j.status==='needs_revision'||!j.manualPhase||j.manualPhase==='human');
+  try{p=parseChapter(j.raw,{continuity:j.tracked});}catch{}
+  if(p&&p.chapter===j.chapterNo)valid=j.castCurrent&&(j.status==='needs_revision'||!j.manualPhase||j.manualPhase==='human')&&j.manualReason!=='continuity_candidate_invalid';
  }
  if(j.status==='needs_revision'){
   const header='任务：'+j.jobId+'\n模型输出达到上限，原稿已保存。'+(valid?'完整结构可恢复为待审稿件，无需重新生成。':'尚不能批准；原稿保留供核对，勿急于退回。');
@@ -94,8 +94,9 @@ export async function readNovelReviewPage(db,guild,id,page=1){
  if(!p)return {reply:pageText(j.raw,page,'草稿结构无效，不能通过。任务：'+j.jobId),job:j,valid:false};
  const editorial=snapshot.editorial;
  const manualText=j.manualPhase?'\n\n完整写稿：'+(j.manualPhase==='human'?'等待人工决定 · '+(j.manualReason||'审稿完成'):'独立审稿流程未结束，暂不可批准。'):'';
+ const clueText=j.tracked?'\n\n本章伏笔候选：\n'+(p.foreshadowing_missing?'模型未返回伏笔字段。本章如人工批准，只存正文与原有档案，不新增伏笔。需补记录可以退回/返修。':p.foreshadowing_events.length?JSON.stringify(p.foreshadowing_events,null,2):'本章无新增、推进或回收；既有伏笔仍保留。')+'\n批准时会再次核对真实编号、权限与证据。':'';
  const reviewText=editorial?'\n\n独立审稿：'+editorial.status+(editorial.report?'\n'+JSON.stringify(editorial.report,null,2):''):'\n\n尚无独立审稿报告。';
- return {reply:pageText('第 '+p.chapter+' 章 '+p.title+'\n\n'+p.body+'\n\n次章预告：'+p.preview+'\n\n待确认剧情档案：\n'+JSON.stringify(p.canon,null,2)+'\n\n本章系统奖励：\n'+JSON.stringify(p.reward_events,null,2)+'\n\n主线候选方向：\n'+p.branch_options.map((x,k)=>['A','B','C'][k]+' · '+x).join('\n')+reviewText+manualText,page,'审稿 · '+j.jobId+(!valid?(j.manualPhase&&j.manualPhase!=='human'?' · 等待独立审稿':' · 任务或授权已变化，不能批准'):'')),job:j,valid};
+ return {reply:pageText('第 '+p.chapter+' 章 '+p.title+'\n\n'+p.body+'\n\n次章预告：'+p.preview+'\n\n待确认剧情档案：\n'+JSON.stringify(p.canon,null,2)+'\n\n本章系统奖励：\n'+JSON.stringify(p.reward_events,null,2)+'\n\n主线候选方向：\n'+p.branch_options.map((x,k)=>['A','B','C'][k]+' · '+x).join('\n')+clueText+reviewText+manualText,page,'审稿 · '+j.jobId+(!valid?(j.manualReason==='continuity_candidate_invalid'?' · 伏笔核验未通过，请退回重写':j.manualPhase&&j.manualPhase!=='human'?' · 等待独立审稿':' · 任务或授权已变化，不能批准'):'')),job:j,valid};
 }
 export function canManageOwnCard(env,i){return /^\d{17,20}$/.test(env.COMMUNITY_NOVEL_TEST_GUILD_ID||'')&&i.guild_id===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&/^\d{17,20}$/.test(i.member?.user?.id||'')&&!i.member.user.bot;}
 export function branchText(p){if(!p)return '当前没有主线投票。';return '**第 '+p.chapter+' 章 · 主线剧情投票**\n'+p.options.map((o,k)=>['A','B','C'][k]+' · '+o+'（'+p.counts[k]+' 票）').join('\n')+'\n状态：'+({open:'开放',tie:'平票待裁决',settled:'已结算'}[p.status]||p.status)+(p.status==='settled'?'\n结果：'+(p.winner?['A','B','C'][p.winner-1]:'无人投票，按原大纲推进'):'');}
@@ -137,7 +138,7 @@ export async function handleNovelCommand(env,i){
    case '阅读': {const r=await readNovelChapter(db,guild,id,value('章节'));return r?pageText(r.body,page,'第 '+r.chapter_no+' 章 '+r.title):reply('未找到已审核章节。');}
    default:return reply('请选择小说测试操作。');
   }
- }catch(e){if(e.message==='manual_editor_override_required')return reply('独立审稿没有给出无风险通过结论。必须从「审稿」按钮进入并确认明确风险提示，不能直接使用通过命令。');if(e.message==='manual_editor_review_pending')return reply('完整写稿的独立审稿流程尚未结束，暂不能批准。请查看完整写稿进度。');const msg=/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e.message)?e.message:'novel_operation_failed';return reply('小说操作未完成：'+msg+'。未自动重试。');}
+ }catch(e){if(/^(clue_|duplicate_clue_|invalid_clue_|invalid_foreshadowing_|invalid_continuity_|outline_revision_changed|continuity_setting_changed)/.test(e.message))return reply('本章长期档案或伏笔核验未通过，稿件和已批准档案均保留。请检查伏笔记录，必要时退回重写。');if(e.message==='manual_editor_override_required')return reply('独立审稿没有给出无风险通过结论。必须从「审稿」按钮进入并确认明确风险提示，不能直接使用通过命令。');if(e.message==='manual_editor_review_pending')return reply('完整写稿的独立审稿流程尚未结束，暂不能批准。请查看完整写稿进度。');const msg=/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e.message)?e.message:'novel_operation_failed';return reply('小说操作未完成：'+msg+'。未自动重试。');}
 }
 
 export async function handleNovelBranchButton(env,i){
