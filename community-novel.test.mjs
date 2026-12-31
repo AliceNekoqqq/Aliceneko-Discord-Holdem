@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards,promptNovelBible} from './community-novel.mjs';
-import {canUseNovel,canParticipateNovel,handleNovelCommand,handleNovelBranchButton} from './community-novel-ui.mjs';
+import {canUseNovel,canParticipateNovel,handleNovelCommand,handleNovelBranchButton,readNovelReviewSnapshot,readNovelReviewPage} from './community-novel-ui.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
 import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema} from './community-novel-forum.mjs';
 import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} from './community-novel-cast.mjs';
@@ -12,7 +12,7 @@ import {runWritingJob} from './gemini-writing-jobs.mjs';
 import {writingSkill,SOYO_WRITING_SKILL,SOYO_AUDIENCE,SOYO_IDENTITY_FACT,SOYO_SELF_INTRO,SOYO_SELF_INTRO_ID} from './community-novel-writing-skill.mjs';
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
-import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction} from './community-novel-panel.mjs';
+import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction,isNovelReviewClick,respondNovelReviewClick} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
 import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemReply} from './community-novel-system-chat.mjs';
 import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload as rawManagedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
@@ -976,7 +976,7 @@ test('review buttons and original draft preview stay within Worker free-plan sub
  db.prepare=function(sql){const s=prepare(sql);for(const k of ['first','all','run']){const f=s[k];s[k]=function(...args){if(!inBatch)charge();return f.apply(this,args);};}return s;};
  db.batch=async function(stmts){charge();inBatch=true;try{return await batch.call(this,stmts);}finally{inBatch=false;}};
  const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G};
- const click=async(custom_id)=>{count=0;const r=await rawHandleNovelPanelInteraction(env,{guild_id:G,member:{user:{id:M}},type:3,data:{custom_id}});assert.ok(count<=20,'expected at most 20 subrequests, got '+count);return r;};
+ const click=async(custom_id)=>{count=0;const r=await rawHandleNovelPanelInteraction(env,{guild_id:G,member:{user:{id:M}},type:3,data:{custom_id}});assert.ok(count<=1,'expected single snapshot D1 query, got '+count);return r;};
  const id='novel-panel:'+M+':draft:1',raw=JSON.stringify({...JSON.parse(make()),body:'保留原文'.repeat(2000)});
  complete(sqlite,jobId,raw,'needs_revision');
  let panel=await click(id);let buttons=panel.components.flatMap(r=>r.components);
@@ -1036,4 +1036,30 @@ test('omitting the one-off self-introduction keeps it available without forcing 
  const {db,sqlite}=setup();await createNovel(db,G,'soyo');const {jobId}=await queueNovelChapter(db,G,'soyo');complete(sqlite,jobId,make());await approveNovelChapter(db,G,'soyo',jobId,make());
  const {jobId:next}=await queueNovelChapter(db,G,'soyo');const b=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(next).brief);
  assert.equal(b.optional_self_intro.quote,SOYO_SELF_INTRO);
+});
+
+test('review uses one joined read-only snapshot and direct Discord update for an existing draft',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');const {jobId}=await queueNovelChapter(db,G,'soyo');
+ complete(sqlite,jobId,JSON.stringify({...JSON.parse(make()),body:'原稿正文'.repeat(3000)}));
+ let issued=0;const prepare=db.prepare;db.prepare=function(sql){issued++;assert.match(sql,/^SELECT /);return prepare(sql);};db.batch=()=>{throw Error('no schema writes expected')};
+ const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G};
+ const i={guild_id:G,member:{user:{id:M}},type:3,message:{flags:64},data:{custom_id:'novel-panel:'+M+':draft:1'}};
+ assert.ok(isNovelReviewClick(i));const result=await respondNovelReviewClick(env,i,{waitUntil(){throw Error('fast path must not defer')}},async()=>{throw Error('fast path must not PATCH')});
+ assert.equal(issued,1);assert.equal(result.type,7);assert.equal(result.data.flags,undefined);assert.match(result.data.embeds[0].description,/原稿正文/);
+ assert.ok(result.data.components.flatMap(r=>r.components).some(c=>c.label==='批准当前稿件'&&!c.disabled));
+});
+test('slow review click immediately renders retryable UI and bounded timeout instead of an indefinite Discord spinner',async()=>{
+ const env={COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G},i={guild_id:G,member:{user:{id:M}},type:3,message:{flags:64},data:{custom_id:'novel-panel:'+M+':draft:2'}};
+ let work,patched;const ctx={waitUntil(p){work=p;}};
+ const resp=await respondNovelReviewClick(env,i,ctx,async data=>{patched=data;return true;},{render:()=>new Promise(()=>{}),fastMs:1,slowMs:5});
+ assert.equal(resp.type,7);assert.match(resp.data.embeds[0].description,/正在读取原稿/);
+ assert.ok(resp.data.components.flatMap(r=>r.components).some(b=>b.label==='重试读取'&&!b.disabled));
+ await work;assert.match(patched.embeds[0].description,/读取超时/);assert.ok(patched.components.flatMap(r=>r.components).some(b=>b.label==='重试读取'));
+});
+test('review on a public/non-ephemeral interaction opens private response and unauthorized actor cannot read',async()=>{
+ const env={COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G},i={guild_id:G,member:{user:{id:M}},type:3,message:{flags:0},data:{custom_id:'novel-panel:'+M+':draft:1'}};
+ const actual={content:'',embeds:[{description:'private draft'}],components:[],flags:64};
+ const resp=await respondNovelReviewClick(env,i,{waitUntil(){}},async()=>true,{render:async()=>actual});assert.equal(resp.type,4);assert.equal(resp.data.flags,64);
+ const denied=await respondNovelReviewClick(env,{...i,member:{user:{id:T}}},{waitUntil(){}},async()=>true,{render:async()=>{throw Error('not authorized')}});
+ assert.equal(denied.type,4);assert.doesNotMatch(JSON.stringify(denied),/private draft/);
 });
