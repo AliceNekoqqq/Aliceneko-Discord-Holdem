@@ -898,15 +898,17 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
   // Route the verified forum before normal persona, memory, transactions or image tooling.
   const systemScope=await novelSystemScope(env,message);
   if(systemScope!=='outside'){
-    if(systemScope==='unknown'){
-      console.warn('novel_system_scope_unverified',{channelId});
-      // Do not leak ordinary personal memory into a potentially public novel thread.
-      return true;
-    }
     try{
       if(!retryMessageId&&db){
         const claim=await db.prepare("INSERT OR IGNORE INTO ai_processed_messages (message_id, created_at) VALUES (?, ?)").bind(String(message.id),Date.now()).run();
         if(claim.meta?.changes===0)return false;
+        await db.prepare("DELETE FROM ai_processed_messages WHERE created_at < ?").bind(Date.now()-7*86400000).run();
+      }
+      if(systemScope==='unknown'){
+        console.warn('novel_system_scope_unverified',{channelId});
+        // Fail closed on private context, but give a neutral, actionable response when Discord permits it.
+        await sendChannelReply(env,message,'暂时无法确认当前频道的聊天环境，请稍后再 @ 我。',null,null,null,{retryMessageId});
+        return true;
       }
       let reply;
       try{
