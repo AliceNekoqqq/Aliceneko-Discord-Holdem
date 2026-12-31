@@ -77,7 +77,7 @@ export async function renderContinuityPanel(env,i,action,arg,h){
     row(button(i,'返回长篇档案','long_arc'))
    ]);
   }
-  if(action==='long_cancel'){await cancelOutlineCandidate(db,g,n,i.member.user.id,arg);return base('已取消候选修改，正式大纲未改变。',[back(i,'long_arc')]);}
+  if(action==='long_cancel'){const ok=await cancelOutlineCandidate(db,g,n,i.member.user.id,arg);return base(ok?'已取消候选修改，正式大纲未改变。':'此候选已失效、已保存或已更换；未取消新的候选。',[back(i,'long_arc')]);}
   if(action==='long_confirm'){
    const roster=await readCastSnapshot(db,g,n);await readDailyStatus(db,g,n);
    const next=await confirmOutlineCandidate(db,g,n,i.member.user.id,arg,{excluded:roster.excluded,expectedCastVersion:roster.version});
