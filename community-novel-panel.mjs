@@ -1,7 +1,7 @@
 // Private, owner-bound novel navigation using native Discord components.
 import {canUseNovel,canParticipateNovel,canManageOwnCard,handleNovelCommand,readNovelReviewPage,branchText,cardText} from './community-novel-ui.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
-import {readNovelWork,readNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter} from './community-novel.mjs';
+import {readNovelWork,readNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,approveNovelChapter} from './community-novel.mjs';
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals,isProposalWindowClosed} from './community-novel-proposals.mjs';
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
@@ -39,7 +39,7 @@ function parse(i){
 }
 export function isNovelReviewClick(i){return i.type===3&&parse(i)?.action==='draft';}
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set(['manual_editor','manual_editor_yes','manual_status','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
+const editorActions=new Set(['manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(editorActions.has(action))return canUseNovel(env,i);
@@ -314,7 +314,16 @@ async function renderPanel(env,i,action='home',arg='0'){
   const manual=action==='approve'?await readManualRun(db,g,n,j.jobId):null;
   if(manual&&manual.phase!=='human')return base('完整写稿尚未结束，不能批准。请等待独立审稿。',[back(i,'draft')]);
   const warning=manual&&manual.reason!=='manual_review_pass'?'\n注意：独立审稿未给出无风险通过结论（'+manual.reason+'）。此次批准是人工决定，不代表 AI 审稿通过。':'';
-  return confirm(i,(action==='approve'?'确认已审阅当前稿件的全部正文、人物授权和剧情档案，批准写入正式存档？'+warning:'确认退回此任务？未确定的网络请求可能已计费。')+'\n任务：'+j.jobId,action+'_yes',await draftRef(j.jobId),'draft');
+  return confirm(i,(action==='approve'?'确认已审阅当前稿件的全部正文、人物授权和剧情档案，批准写入正式存档？'+warning:'确认退回此任务？未确定的网络请求可能已计费。')+'\n任务：'+j.jobId,warning?'approve_override_yes':action+'_yes',await draftRef(warning?j.jobId+'\0'+manual.reason:j.jobId),'draft');
+ }
+ if(action==='approve_override_yes'){
+  // Only this owner-bound button is emitted with an explicit human-risk warning.
+  // Bind the acknowledgement to the exact current job and terminal reason; never pass
+  // a generic override through the public slash command or accept an old confirmation.
+  const j=await readNovelDraft(db,g,n),manual=j?await readManualRun(db,g,n,j.jobId):null;
+  if(!j||manual?.phase!=='human'||manual.reason==='manual_review_pass'||arg!==await draftRef(j.jobId+'\0'+manual.reason))return base('稿件或风险提示已变化；请重新打开审稿并确认。',[back(i,'draft')]);
+  try{const p=await approveNovelChapter(db,g,n,j.jobId,j.raw,{manualOverrideReason:manual.reason});return base('第 '+p.chapter+' 章已人工批准并写入正式小说档案，未向群友发布。',[back(i,'draft')]);}
+  catch{return base('稿件或授权已变化，不能批准；请重新审稿。',[back(i,'draft')]);}
  }
  if(action==='approve_yes'||action==='reject_yes'){
   const j=await resolveDraftRef(db,g,n,arg);if(!j)return base('稿件已经变化，请重新打开审稿。',[back(i,'draft')]);
