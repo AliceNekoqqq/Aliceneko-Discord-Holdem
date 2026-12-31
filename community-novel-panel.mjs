@@ -32,6 +32,7 @@ function parse(i){
  if(m&&m[3].length>48&&!/^(approve|reject|recover)(_yes)?$/.test(m[2]))return null;
  return m&&m[1]===uid(i)?{action:m[2],arg:m[3]}:null;
 }
+export function isNovelReviewClick(i){return i.type===3&&parse(i)?.action==='draft';}
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
 const editorActions=new Set(['writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
@@ -396,6 +397,26 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
 }
 export async function handleNovelPanelInteraction(env,i){
  return styleNovelSurface(await handlePanel(env,i),{action:parse(i)?.action});
+}
+// A fast direct Discord message update avoids relying solely on a delayed webhook PATCH.
+// A slow read immediately returns a real retryable message instead of leaving Discord's button spinning.
+function within(promise,ms){return new Promise(resolve=>{const t=setTimeout(()=>resolve(null),ms);promise.then(v=>{clearTimeout(t);resolve(v);},()=>{clearTimeout(t);resolve(null);});});}
+export async function respondNovelReviewClick(env,i,ctx,patch,{render=handleNovelPanelInteraction,fastMs=1000,slowMs=7500}={}){
+ const parsed=parse(i);
+ if(!parsed||parsed.action!=='draft'||!authorized(env,i,'draft'))return {type:4,data:styleNovelSurface(base('此面板不属于你，或功能未开放。'),{action:'draft'})};
+ const page=validPage(Number(parsed.arg))?Number(parsed.arg):1;
+ const fallback=(text)=>styleNovelSurface(base(text,[row(button(i,'重试读取','draft',page,1),button(i,'返回控制台','editor'))]),{action:'draft'});
+ const update=Boolean(Number(i.message?.flags)&64);
+ const toResponse=payload=>{const {flags,...data}=payload;return update?{type:7,data}:{type:4,data:{...data,flags:64}};};
+ const task=Promise.resolve().then(()=>render(env,i)).catch(()=>fallback('审稿读取失败，已保留原稿，请稍后重试。'));
+ const ready=await within(task,fastMs);
+ if(ready)return toResponse(ready);
+ ctx.waitUntil((async()=>{
+  const result=await within(task,slowMs)||fallback('审稿读取超时，原稿未改动。请重试读取。');
+  const {flags,...data}=result;
+  try{if(await patch(data)===false){const {flags:ignored,...retry}=fallback('审稿界面更新失败，原稿未改动。请重试读取。');await patch(retry);}}catch{console.warn('novel_review_patch_failed');}
+ })());
+ return toResponse(fallback('正在读取原稿。若未能自动显示，可点「重试读取」，不会重新生成或改动稿件。'));
 }
 export async function handleNovelPublicInteraction(env,i){
  return styleNovelSurface(await handlePublic(env,i),{action:String(i.data?.custom_id||'').slice('novel-public:'.length)});
