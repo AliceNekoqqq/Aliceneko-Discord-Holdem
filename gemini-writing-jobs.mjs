@@ -1,3 +1,4 @@
+import {scopedManualRole} from './community-novel-manual-state.mjs';
 // Privileged D1 submissions let future work sessions draft without exporting secrets.
 export const WRITING_SCHEMA="CREATE TABLE IF NOT EXISTS ai_writing_jobs(id TEXT PRIMARY KEY,brief TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',draft TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)";
 // Allow space for the chapter, canon, rewards and choices, then review the entire result.
@@ -27,8 +28,9 @@ export async function runWritingJob(env,fetcher=fetch){
   const novelJob=job.id.startsWith('novel-')&&brief.purpose==='群友共创连载：只写下一章，不发布。';
   const reviewJob=job.id.startsWith('novel-review-')&&brief.purpose==='群友共创连载：独立审稿，不写正文。';
   const planJob=job.id.startsWith('novel-plan-')&&brief.purpose==='群友共创连载：规划当日章节，不写正文。';
-  if(planJob&&(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_DAILY_PLAN_ENABLED!=='1'))throw Error('invalid_plan_disabled');
-  if(reviewJob&&(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED!=='1'))throw Error('invalid_review_disabled');
+  if(planJob&&(job.id.startsWith('novel-plan-manual-')?!await scopedManualRole(env,job.id,'plan'):env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_DAILY_PLAN_ENABLED!=='1'))throw Error('invalid_plan_disabled');
+  if(reviewJob&&(job.id.startsWith('novel-review-manual-')?!await scopedManualRole(env,job.id,'review'):env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED!=='1'))throw Error('invalid_review_disabled');
+  if(novelJob&&brief.manual_editor===true&&!await scopedManualRole(env,job.id,'chapter'))throw Error('invalid_manual_scope');
   if(!brief.purpose||!brief.requirements||!brief.locked_facts||job.brief.length>(reviewJob?REVIEW_BRIEF_CHARS:novelJob||planJob?24000:16000))throw Error('invalid_brief');
   const url=writerEndpoint(env);
   const outputCap=reviewJob?2048:novelJob?CHAPTER_TOKENS:4096;
