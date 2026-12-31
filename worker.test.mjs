@@ -1065,6 +1065,9 @@ test('signed Worker archive hallway, private editor approval, public excerpt and
  let next=await send(btn(page,'下一页').custom_id,{user:E});assert.equal(btn(next,'批准精选').disabled,false);
  const archiveId=btn(next,'批准精选').custom_id.split(':').at(-1);assert.match(archiveId,/^a-[a-f0-9]{32}$/);
  const confirm=await send(btn(next,'批准精选').custom_id,{user:E});const yes=btn(confirm,'确认批准').custom_id;
+ const held=await send(btn(confirm,'暂不批准').custom_id,{user:E});assert.match(JSON.stringify(held),/私密预览/);
+ assert.equal(sqlite.prepare('SELECT state FROM community_novel_reader_archive WHERE archive_id=?').get(archiveId).state,'preview');
+ next=await send(btn(held,'下一页').custom_id,{user:E});const reconfirm=await send(btn(next,'批准精选').custom_id,{user:E});assert.equal(btn(reconfirm,'确认批准').custom_id,yes);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM community_novel_reader_archive WHERE state='approved'").get().n,0);
  page=await send(cid(R,'arc_list_r',1));assert.match(JSON.stringify(page),/暂无编辑精选/);
  const denied=await send(yes,{user:R});assert.match(JSON.stringify(denied),/没有相应权限/);
