@@ -33,7 +33,7 @@ const editorActions=new Set(['editor','status','outline','draft','approve','appr
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(editorActions.has(action))return canUseNovel(env,i);
- if(['card','withdraw','withdraw_yes'].includes(action)&&canManageOwnCard(env,i))return true;
+ if(['card','card_back','withdraw','withdraw_yes'].includes(action)&&canManageOwnCard(env,i))return true;
  return canUseNovel(env,i)||canParticipateNovel(env,i);
 }
 function command(env,i,name,values={}){
@@ -117,15 +117,17 @@ export async function renderNovelPanel(env,i,action='home',arg='0'){
   const r=await command(env,i,'投票',{'编号':m[1],'选择':Number(m[2])});const next=await renderNovelPanel(env,i,'proposal_view',m[1]);
   return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
  }
+ if(action==='card_back')return renderNovelPanel(env,i,editor||canParticipateNovel(env,i)?'community':'card');
  if(action==='card'){
-  const card=await getNpc(db,g,n,uid(i));const components=[];
-  if(editor||canParticipateNovel(env,i)){
+  const card=await getNpc(db,g,n,uid(i));const components=[],canJoin=editor||canParticipateNovel(env,i);
+  if(canJoin){
    const buttons=[button(i,card?'修订人物卡':'申请参演','npc_form')];
    if(card?.status==='pending')buttons.push(button(i,'确认参演','npc_confirm',card.revision,3));
    components.push(row(...buttons));
   }
   if(card&&card.status!=='withdrawn')components.push(row(button(i,'退出参演','withdraw',card.revision,4)));
-  components.push(back(i,'community'));return base('## 我的角色\n'+cardText(card),components);
+  components.push(row(canJoin?button(i,'返回共创','card_back'):button(i,'刷新角色','card')));
+  return base('## 我的角色\n'+cardText(card)+(canJoin?'':'\n\n当前只能管理自己的角色。共创恢复开放后，请在小说论坛进入共创中心。'),components);
  }
  if(action==='npc_confirm'){
   const r=await command(env,i,'确认参演',{'编号':arg});const next=await renderNovelPanel(env,i,'card');return {...next,content:clip(r.data.content+'\n\n'+next.content,1950)};
