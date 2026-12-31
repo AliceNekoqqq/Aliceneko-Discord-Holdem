@@ -4,7 +4,7 @@ const schema=[
  "CREATE TABLE IF NOT EXISTS community_novel_votes(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,proposal_id TEXT NOT NULL,user_id TEXT NOT NULL,choice INTEGER NOT NULL CHECK(choice IN (0,1)),PRIMARY KEY(guild_id,novel_id,proposal_id,user_id))",
  "CREATE TABLE IF NOT EXISTS community_novel_proposal_windows(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,closed_at INTEGER NOT NULL,PRIMARY KEY(guild_id,novel_id,chapter_no))"
 ];
-export async function initProposalSchema(db){for(const s of schema)await db.prepare(s).run();}
+export async function initProposalSchema(db){await db.batch(schema.map(s=>db.prepare(s)));}
 const key=v=>typeof v==='string'&&/^[\w-]{1,80}$/.test(v);
 function scope(guild,id){if(!key(guild)||!key(id))throw Error('invalid_scope');}
 export async function submitNovelProposal(db,guild,id,user,idea,expectedChapter=null){
