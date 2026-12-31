@@ -137,7 +137,7 @@ export async function handleNovelCommand(env,i){
    case '阅读': {const r=await readNovelChapter(db,guild,id,value('章节'));return r?pageText(r.body,page,'第 '+r.chapter_no+' 章 '+r.title):reply('未找到已审核章节。');}
    default:return reply('请选择小说测试操作。');
   }
- }catch(e){if(e.message==='manual_editor_review_pending')return reply('完整写稿的独立审稿流程尚未结束，暂不能批准。请查看完整写稿进度。');const msg=/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e.message)?e.message:'novel_operation_failed';return reply('小说操作未完成：'+msg+'。未自动重试。');}
+ }catch(e){if(e.message==='manual_editor_override_required')return reply('独立审稿没有给出无风险通过结论。必须从「审稿」按钮进入并确认明确风险提示，不能直接使用通过命令。');if(e.message==='manual_editor_review_pending')return reply('完整写稿的独立审稿流程尚未结束，暂不能批准。请查看完整写稿进度。');const msg=/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e.message)?e.message:'novel_operation_failed';return reply('小说操作未完成：'+msg+'。未自动重试。');}
 }
 
 export async function handleNovelBranchButton(env,i){
