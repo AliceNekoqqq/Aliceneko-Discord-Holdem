@@ -52,6 +52,7 @@ function summary(row){
  return {id:row.archive_id,kind:row.kind,startChapter:Number(row.start_chapter),endChapter:Number(row.end_chapter),
   approvedAt:row.approved_at==null?null:Number(row.approved_at)};
 }
+function listSummary(row){return {...summary(row),sampleTitle:row.sample_title,sampleQuote:Array.from(row.sample_quote||'').slice(0,28).join('')};}
 function displayRef(r){return {chapterNo:r.chapterNo,title:r.title,quote:r.quote,threadId:r.threadId};}
 async function init(db){await db.prepare(schema).run();await db.prepare(index).run();}
 // Called only after an authorized editor intentionally selects verbatim excerpts.
@@ -108,6 +109,16 @@ export async function hideReaderArchive(env,i,id){
   return r.meta?.changes===1;
  }catch(e){if(missingArchive(e))return false;throw e;}
 }
+// Private editor management list: exact creator, current authority, valid source snapshots only.
+export async function listReaderArchivePreviews(env,i,{offset=0,limit=5}={}){
+ const {db,args,owner}=scope(env,i,true);safePage(offset,limit,10);
+ const where=scopeWhere+" AND a.creator_id=? AND a.state='preview' AND "+validSources;
+ try{
+  const count=await db.prepare("SELECT COUNT(*) AS total FROM "+table+" a WHERE "+where).bind(...args,owner).first();
+  const rows=(await db.prepare("SELECT a.archive_id,a.kind,a.start_chapter,a.end_chapter,a.approved_at,json_extract(a.refs_json,'$[0].title') AS sample_title,json_extract(a.refs_json,'$[0].quote') AS sample_quote FROM "+table+" a WHERE "+where+" ORDER BY a.created_at DESC,a.archive_id LIMIT ? OFFSET ?").bind(...args,owner,limit,offset).all()).results;
+  return {total:Number(count?.total||0),rows:rows.map(listSummary)};
+ }catch(e){if(missingArchive(e))return {total:0,rows:[]};throw e;}
+}
 // Public-facing list/detail are SELECT-only. On an uninitialized archive, return empty/null.
 // No draft/canon/preview/story planning/author identity/hidden archive metadata is exposed.
 export async function listReaderArchive(env,i,{kind=null,offset=0,limit=8}={}){
@@ -116,8 +127,8 @@ export async function listReaderArchive(env,i,{kind=null,offset=0,limit=8}={}){
  const where=scopeWhere+" AND a.state='approved' AND "+validSources+(kind===null?'':' AND a.kind=?'),bind=kind===null?args:[...args,kind];
  try{
   const count=await db.prepare("SELECT COUNT(*) AS total FROM "+table+" a WHERE "+where).bind(...bind).first();
-  const rows=(await db.prepare("SELECT a.archive_id,a.kind,a.start_chapter,a.end_chapter,a.approved_at FROM "+table+" a WHERE "+where+" ORDER BY a.end_chapter DESC,a.approved_at DESC,a.archive_id LIMIT ? OFFSET ?").bind(...bind,limit,offset).all()).results;
-  return {total:Number(count?.total||0),rows:rows.map(summary)};
+  const rows=(await db.prepare("SELECT a.archive_id,a.kind,a.start_chapter,a.end_chapter,a.approved_at,json_extract(a.refs_json,'$[0].title') AS sample_title,json_extract(a.refs_json,'$[0].quote') AS sample_quote FROM "+table+" a WHERE "+where+" ORDER BY a.end_chapter DESC,a.approved_at DESC,a.archive_id LIMIT ? OFFSET ?").bind(...bind,limit,offset).all()).results;
+  return {total:Number(count?.total||0),rows:rows.map(listSummary)};
  }catch(e){if(missingArchive(e))return {total:0,rows:[]};throw e;}
 }
 export async function readReaderArchive(env,i,id,{offset=0,limit=3}={}){
