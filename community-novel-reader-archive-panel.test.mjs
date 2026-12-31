@@ -11,6 +11,7 @@ const thread='345678901234567890',message='456789012345678901';
 const quote=n=>'苏幽璃迈出第 '+n+' 步，系统任务还在继续。🪄';
 function setup(){
  const sqlite=new DatabaseSync(':memory:'),log=[];
+ sqlite.exec('PRAGMA temp_store=MEMORY');
  sqlite.exec("CREATE TABLE community_novel_chapters(guild_id TEXT,novel_id TEXT,chapter_no INTEGER,job_id TEXT,title TEXT,body TEXT,PRIMARY KEY(guild_id,novel_id,chapter_no)); CREATE TABLE community_novel_publications(guild_id TEXT,novel_id TEXT,chapter_no INTEGER,forum_id TEXT,status TEXT,thread_id TEXT,message_id TEXT,updated_at INTEGER,PRIMARY KEY(guild_id,novel_id,chapter_no));");
  const db={prepare(sql){log.push(sql);let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=[];for(const stmt of statements)result.push(await stmt.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
  const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',
@@ -78,6 +79,10 @@ test('private highlight modal, explicit preview then approval, public list/selec
  const pending=validate(await go(E,'arc_pending',1));assert.equal(menu(pending).options[0].value,id);
  const resumed=validate(await raw(menu(pending).custom_id,E,3,{values:[id]}));assert.match(resumed.content,/私密预览/);
  const conf=validate(await click(p,'批准精选',E));assert.match(conf.content,/逐页审阅全部原文/);
+ const retained=validate(await click(conf,'暂不批准',E));assert.match(retained.content,/私密预览/);
+ assert.equal(sqlite.prepare('SELECT state FROM community_novel_reader_archive WHERE archive_id=?').get(id).state,'preview');
+ assert.equal((await listReaderArchivePreviews(env,i(E))).total,1);
+ const reconfirm=validate(await click(retained,'批准精选',E));assert.equal(find(reconfirm,'确认批准').custom_id,find(conf,'确认批准').custom_id);
  assert.equal((await listReaderArchive(env,i())).total,0);
  assert.match((await raw(find(conf,'确认批准').custom_id,E,5)).content,/没有相应权限/);
  const approved=validate(await click(conf,'确认批准',E));assert.match(approved.content,/已批准/);
