@@ -985,3 +985,115 @@ test('signed private continuity UI and manual editor carry approved plan and ato
  console.log('continuity signed UI D1 budget',JSON.stringify(budget.sort((a,b)=>b.requests-a.requests).slice(0,3)));
  sqlite.close();
 });
+
+
+test('signed Worker archive hallway, private editor approval, public excerpt and stale-source guard coexist with manual and continuity routes',async t=>{
+ const E='12345678901234567890',R='12345678901234567891',G='987654321098765432',F='234567890123456789',T='234567890123456780',APP='345678901234567890';
+ const sqlite=new DatabaseSync(':memory:');let requests=0,insideBatch=false;
+ const db={prepare(sql){let args=[];const count=()=>{if(!insideBatch)requests++;};return {bind(...a){args=a;return this;},async first(){count();return sqlite.prepare(sql).get(...args)||null;},async all(){count();return {results:sqlite.prepare(sql).all(...args)};},async run(){count();return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(stmts){requests++;insideBatch=true;sqlite.exec('BEGIN');try{const results=[];for(const stmt of stmts)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}finally{insideBatch=false;}}};
+ await createNovel(db,G,'soyo');
+ const {initPublicationSchema}=await import('./community-novel-forum.mjs');await initPublicationSchema(db);
+ const q1='苏幽璃发现未署名的徽章。',q2='群友观察到任务系统的第二次提示。',unpublished='这段已审核但尚未发布的第三章剧情绝不能出现在读者归档。';
+ const canon=JSON.stringify({summary:'测试存档',world:[],cast:[],threads:[]});
+ const add=sqlite.prepare('INSERT INTO community_novel_chapters(guild_id,novel_id,chapter_no,job_id,title,body,canon,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?)');
+ add.run(G,'soyo',1,'approved-source-1','已公开第一章','原始前文。'+q1+'。正文结束。',canon,'下章',1);
+ add.run(G,'soyo',2,'approved-source-2','已公开第二章','正文开始。'+q2+'。正文结束。',canon,'下章',2);
+ add.run(G,'soyo',3,'approved-source-3','未公开章',unpublished,canon,'下章',3);
+ for(let n=1;n<=2;n++)sqlite.prepare('INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,error,updated_at) VALUES(?,?,?,?,?,?,?,?,?)').run(G,'soyo',n,F,'published',n===1?'523456789012345671':'523456789012345672',n===1?'623456789012345671':'623456789012345672',null,n);
+ sqlite.prepare('UPDATE community_novels SET chapter_no=3,canon=? WHERE guild_id=? AND id=?').run(canon,G,'soyo');
+ const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const env={CHAT_DB:db,DISCORD_APPLICATION_ID:APP,DISCORD_PUBLIC_KEY:Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('hex'),COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,DEVELOPER_DISCORD_USER_ID:E,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',COMMUNITY_NOVEL_FORUM_ID:F,COMMUNITY_NOVEL_DAILY_ENABLED:'0',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'0',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0',GEMINI_WRITER_API_KEY:'fixture-key',GEMINI_WRITER_BASE_URL:'https://fixture-model.test',GEMINI_WRITER_MODEL:'writer',TABLES:{idFromName:s=>s,get:()=>({fetch:async()=>Response.json({})})}};
+ let patches=[],pending=[],maxD1=0,serial=0;
+ const validate=p=>{
+  const buttons=(p.components||[]).flatMap(r=>r.components||[]),ids=buttons.map(b=>b.custom_id).filter(Boolean);
+  assert.ok((p.components||[]).length<=5&&(p.components||[]).every(r=>r.components.length>=1&&r.components.length<=5));
+  assert.equal(new Set(ids).size,ids.length);assert.ok(ids.every(id=>id.length<=100));
+  assert.deepEqual(p.allowed_mentions,{parse:[]});
+  for(const embed of p.embeds||[])assert.ok((embed.description||'').length<=4096&&(embed.title||'').length<=256);
+ };
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  // No writing-model request, channel API, message send or real Discord request is permitted.
+  assert.match(String(url),/^https:\/\/discord\.com\/api\/v10\/webhooks\//);assert.equal(o.method,'PATCH');
+  const p=JSON.parse(o.body);validate(p);patches.push(p);return Response.json({});
+ });
+ const cid=(user,action,arg='0')=>'novel-panel:'+user+':'+action+':'+arg;
+ const btn=(p,label)=>{const b=(p.components||[]).flatMap(r=>r.components).find(b=>b.label===label);assert.ok(b,label);return b;};
+ const pick=p=>{const b=(p.components||[]).flatMap(r=>r.components).find(b=>b.type===3);assert.ok(b);return b;};
+ async function send(custom,{user=R,guild=G,form=null,values=null,slash=false,type=null}={}){
+  patches=[];pending=[];requests=0;
+  let data=slash?{name:'ai',options:[{name:'小说',options:[{name:'大厅'}]}]}:{custom_id:custom};
+  if(form)data.components=Object.entries(form).map(([custom_id,value])=>({type:1,components:[{type:4,custom_id,value}]}));
+  if(values)data.values=values;
+  const i={id:String(++serial),application_id:APP,channel_id:T,channel:{id:T,parent_id:F},guild_id:guild,token:'fixture-archive',member:{user:{id:user}},type:type??(slash?2:form?5:3),data,message:{flags:64}};
+  const ts=String(Math.floor(Date.now()/1000)),body=JSON.stringify(i),sig=Buffer.from(await crypto.subtle.sign('Ed25519',keys.privateKey,new TextEncoder().encode(ts+body))).toString('hex');
+  const response=await worker.fetch(new Request('https://fixture.test/interactions',{method:'POST',body,headers:{'X-Signature-Ed25519':sig,'X-Signature-Timestamp':ts}}),env,{waitUntil(p){pending.push(p);}});
+  assert.equal(response.status,200);const ack=await response.json();
+  if(ack.type===9){assert.equal(patches.length,0);assert.ok(ack.data.custom_id.length<=100&&ack.data.components.length<=5);return ack;}
+  assert.ok([5,6].includes(ack.type),'expected deferred private ACK: '+JSON.stringify(ack));
+  if(ack.type===5)assert.equal(ack.data.flags,64);
+  await Promise.all(pending);maxD1=Math.max(maxD1,requests);assert.ok(requests<=50,'archive D1 budget '+requests);
+  assert.equal(patches.length,1);return patches[0];
+ }
+ const unsigned=await worker.fetch(new Request('https://fixture.test/interactions',{method:'POST',body:'{}'}),env,{waitUntil(){}});assert.equal(unsigned.status,401);
+ let page=await send(null,{slash:true});
+ assert.ok(btn(page,'故事回顾'));assert.ok(btn(page,'章节目录'));assert.ok(btn(page,'系统奖励图鉴'));assert.doesNotMatch(JSON.stringify(page),/长篇档案|未公开章|第三章剧情/);
+ page=await send(btn(page,'章节目录').custom_id);assert.match(JSON.stringify(page),/已公开第二章/);assert.doesNotMatch(JSON.stringify(page),/未公开章/);
+ page=await send(cid(R,'home'));page=await send(btn(page,'系统奖励图鉴').custom_id);assert.match(JSON.stringify(page),/公开奖励图鉴/);
+ page=await send(cid(R,'home'));page=await send(btn(page,'故事回顾').custom_id);assert.ok(btn(page,'名场面'));assert.ok(btn(page,'卷末回顾'));
+ page=await send(btn(page,'名场面').custom_id);assert.match(JSON.stringify(page),/暂无编辑精选/);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='community_novel_reader_archive'").get().n,0);
+ const forbidden=await send(cid(R,'arc_manage'));assert.match(JSON.stringify(forbidden),/没有相应权限/);
+ const forged=await send(cid(E,'arc_home'));assert.match(JSON.stringify(forged),/没有相应权限/);
+ const foreign=await send(cid(R,'arc_home'),{guild:'987654321098765431'});assert.match(JSON.stringify(foreign),/没有相应权限/);
+ const unauthorizedLong=await send(cid(R,'long_arc'));assert.doesNotMatch(JSON.stringify(unauthorizedLong),/全书\/卷大纲|伏笔账本/);
+ page=await send(cid(E,'editor'),{user:E});assert.ok(btn(page,'长篇档案'));assert.ok(btn(page,'完整写稿'));assert.ok(btn(page,'审稿'));
+ page=await send(btn(page,'长篇档案').custom_id,{user:E});page=await send(btn(page,'全书/卷大纲').custom_id,{user:E});
+ let mod=await send(btn(page,'新建首卷').custom_id,{user:E});assert.equal(mod.type,9);
+ page=await send(mod.data.custom_id,{user:E,form:{book:'私密长期走向不可公开',title:'私密第四章之后的方向',end:'12',goal:'未来系统代价仅供编辑',beats:'后续选择保留悬念'}});
+ page=await send(btn(page,'确认保存').custom_id,{user:E});assert.match(JSON.stringify(page),/已确认长期大纲/);
+ assert.equal(sqlite.prepare('SELECT revision FROM community_novel_long_outlines').get().revision,1);
+ // A current manuscript must be left alone by the archive workflow; no model call.
+ const queued=await queueNovelChapter(db,G,'soyo'),raw=JSON.stringify({chapter:4,title:'私密当前待审稿',body:'这段当前草稿绝不可由读者查看。'.repeat(220),canon:JSON.parse(canon),preview:'下章',reward_events:[],branch_options:['下一方向一','下一方向二','下一方向三']});
+ sqlite.prepare("UPDATE ai_writing_jobs SET status='draft',draft=? WHERE id=?").run(raw,queued.jobId);
+ page=await send(cid(E,'home'),{user:E});page=await send(btn(page,'故事回顾').custom_id,{user:E});
+ page=await send(btn(page,'精选档案管理').custom_id,{user:E});mod=await send(btn(page,'选择名场面').custom_id,{user:E});assert.equal(mod.type,9);
+ page=await send(mod.data.custom_id,{user:E,form:{chapter:'3',quote:unpublished}});assert.match(JSON.stringify(page),/未能验证选摘原文/);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='community_novel_reader_archive'").get().n,0);
+ page=await send(cid(E,'arc_manage'),{user:E});mod=await send(btn(page,'选择卷末回顾').custom_id,{user:E});assert.equal(mod.type,9);
+ page=await send(mod.data.custom_id,{user:E,form:{selections:'1|'+q1+'\n2|'+q2}});assert.match(JSON.stringify(page),/私密预览/);
+ assert.equal(btn(page,'批准精选').disabled,true);
+ let next=await send(btn(page,'下一页').custom_id,{user:E});assert.equal(btn(next,'批准精选').disabled,false);
+ const archiveId=btn(next,'批准精选').custom_id.split(':').at(-1);assert.match(archiveId,/^a-[a-f0-9]{32}$/);
+ const confirm=await send(btn(next,'批准精选').custom_id,{user:E});const yes=btn(confirm,'确认批准').custom_id;
+ const held=await send(btn(confirm,'暂不批准').custom_id,{user:E});assert.match(JSON.stringify(held),/私密预览/);
+ assert.equal(sqlite.prepare('SELECT state FROM community_novel_reader_archive WHERE archive_id=?').get(archiveId).state,'preview');
+ next=await send(btn(held,'下一页').custom_id,{user:E});const reconfirm=await send(btn(next,'批准精选').custom_id,{user:E});assert.equal(btn(reconfirm,'确认批准').custom_id,yes);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM community_novel_reader_archive WHERE state='approved'").get().n,0);
+ page=await send(cid(R,'arc_list_r',1));assert.match(JSON.stringify(page),/暂无编辑精选/);
+ const denied=await send(yes,{user:R});assert.match(JSON.stringify(denied),/没有相应权限/);
+ const forgedForm=await send(yes,{user:E,type:5,form:{x:'fake'}});assert.match(JSON.stringify(forgedForm),/没有相应权限/);
+ await send(yes,{user:E});await send(yes,{user:E});
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM community_novel_reader_archive WHERE state='approved'").get().n,1);
+ page=await send(cid(R,'arc_list_r',1));const s=pick(page);assert.equal(s.options[0].value,archiveId);
+ page=await send(s.custom_id,{values:[archiveId]});assert.match(JSON.stringify(page),new RegExp(q1));
+ assert.equal(btn(page,'阅读已公开原帖').url,'https://discord.com/channels/'+G+'/523456789012345671');
+ page=await send(btn(page,'下一页').custom_id);assert.match(JSON.stringify(page),new RegExp(q2));
+ for(const privateText of ['私密长期走向不可公开','未来系统代价仅供编辑','私密当前待审稿','第三章剧情','proofId','body_snapshot','approved-source-'])assert.doesNotMatch(JSON.stringify(page),new RegExp(privateText));
+ assert.equal(sqlite.prepare('SELECT pending_job FROM community_novels WHERE guild_id=? AND id=?').get(G,'soyo').pending_job,queued.jobId);
+ assert.equal(sqlite.prepare('SELECT draft FROM ai_writing_jobs WHERE id=?').get(queued.jobId).draft,raw);
+ // An equal-length edit outside a quoted paragraph must hide the whole public recap.
+ sqlite.prepare("UPDATE community_novel_chapters SET body=replace(body,'原始前文','修改前文') WHERE chapter_no=1").run();
+ page=await send(cid(R,'arc_detail',archiveId+'_2'));assert.match(JSON.stringify(page),/失效/);
+ page=await send(cid(R,'arc_list_r',1));assert.match(JSON.stringify(page),/暂无编辑精选/);
+ page=await send(yes,{user:E});assert.match(JSON.stringify(page),/审批失败/);
+ // Stale exact IDs cannot revive a hidden record, and no chapter data was modified by the archive actions.
+ page=await send(cid(E,'arc_hide',archiveId),{user:E});await send(btn(page,'确认隐藏').custom_id,{user:E});
+ await send(yes,{user:E});assert.equal(sqlite.prepare('SELECT state FROM community_novel_reader_archive WHERE archive_id=?').get(archiveId).state,'hidden');
+ page=await send(cid(E,'long_arc'),{user:E});assert.match(JSON.stringify(page),/已批准大纲 v1/);
+ page=await send(cid(E,'manual_editor'),{user:E});assert.match(JSON.stringify(page),/已有待处理稿件/);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_chapters').get().n,3);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM community_novel_publications').get().n,2);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n,1);
+ console.log('signed reader archive UI max D1 requests',maxD1);
+ sqlite.close();
+});
