@@ -72,23 +72,42 @@ function validateOutlineChange(outline,before,expectedChapter,x){
  // An unchanged past volume can retain its original private history; all new/forward notes must respect current exclusions.
  for(const v of outline.volumes){const past=before?.outline.volumes[v.number-1];if(past?.end_chapter<=expectedChapter&&JSON.stringify(v)===JSON.stringify(past))continue;if([v.title,v.goal,...v.beats].some(t=>denied(t,x)))throw Error('invalid_excluded_outline_text');}
 }
-export async function saveApprovedOutline(db,g,n,input,{editorApproved,expectedRevision,expectedChapter,excluded=[],expectedCastVersion,blockDaily=false}={}){
+export async function saveApprovedOutline(db,g,n,input,{editorApproved,expectedRevision,expectedChapter,excluded=[],expectedCastVersion,blockDaily=false,confirmation=null}={}){
  checkScope(g,n);if(editorApproved!==true)throw Error('outline_editor_confirmation_required');
  integer(expectedRevision,0,MAX_CHAPTER-1,'outline_revision');integer(expectedChapter,0,MAX_CHAPTER-1,'outline_chapter');
  const x=deniedAliases(excluded),outline=normalizeLongOutline(input),serialized=JSON.stringify(outline);
  if(denied(outline.book_goal,x))throw Error('invalid_book_goal');
  if(outline.volumes.at(-1).end_chapter<=expectedChapter)throw Error('outline_must_cover_future');
  const before=await readApprovedOutline(db,g,n);
- if(before?.revision===expectedRevision+1&&before.basis_chapter===expectedChapter&&JSON.stringify(before.outline)===serialized)return {...before,existing:true};
+ if(before?.revision===expectedRevision+1&&before.basis_chapter===expectedChapter&&JSON.stringify(before.outline)===serialized){if(confirmation)throw Error('outline_confirmation_stale');return {...before,existing:true};}
  if((before?.revision??0)!==expectedRevision)throw Error('outline_revision_changed');
  validateOutlineChange(outline,before,expectedChapter,x);
  const now=Date.now(),rev=expectedRevision+1;
  const extra=editorEditGuard(g,n,expectedCastVersion,blockDaily);
- const r=await db.prepare("INSERT INTO community_novel_long_outlines(guild_id,novel_id,revision,basis_chapter,outline_json,created_at) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job IS NULL) AND COALESCE((SELECT MAX(revision) FROM community_novel_long_outlines WHERE guild_id=? AND novel_id=?),0)=?"+extra.sql+" ON CONFLICT(guild_id,novel_id,revision) DO NOTHING").bind(g,n,rev,expectedChapter,serialized,now,g,n,expectedChapter,g,n,expectedRevision,...extra.args).run();
+ // UI confirmation is only valid for the exact currently staged row at the final write,
+ // not just for the candidate fetched when this handler started. The row can be replaced
+ // or cancelled even while preflight checks await. Compare all fields in the CAS
+ // and use the database clock so expiration during the delay cannot approve stale work.
+ const candidate=confirmation?outlineConfirmationGuard(g,n,confirmation,expectedRevision,expectedChapter,expectedCastVersion,serialized):null;
+ const insert=db.prepare("INSERT INTO community_novel_long_outlines(guild_id,novel_id,revision,basis_chapter,outline_json,created_at) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job IS NULL) AND COALESCE((SELECT MAX(revision) FROM community_novel_long_outlines WHERE guild_id=? AND novel_id=?),0)=?"+extra.sql+(candidate?.sql||'')+" ON CONFLICT(guild_id,novel_id,revision) DO NOTHING").bind(g,n,rev,expectedChapter,serialized,now,g,n,expectedChapter,g,n,expectedRevision,...extra.args,...(candidate?.args||[]));
+ let r;
+ if(candidate){
+  // Commit and consume the exact token together. Never DELETE by editor or by revision
+  // alone; another candidate for the same editor must survive a stale confirmation.
+  const remove=db.prepare("DELETE FROM community_novel_outline_candidates WHERE "+candidate.where+" AND changes()=1 AND EXISTS(SELECT 1 FROM community_novel_long_outlines WHERE guild_id=? AND novel_id=? AND revision=? AND basis_chapter=? AND outline_json=?)").bind(...candidate.args,g,n,rev,expectedChapter,serialized);
+  [r]=await db.batch([insert,remove]);
+ }else r=await insert.run();
  if(r.meta?.changes===1)return {revision:rev,basis_chapter:expectedChapter,outline,created_at:now,existing:false};
+ if(candidate)throw Error('outline_confirmation_stale');
  const latest=await readApprovedOutline(db,g,n);
  if(latest?.revision===rev&&latest.basis_chapter===expectedChapter&&JSON.stringify(latest.outline)===serialized)return {...latest,existing:true};
  throw Error('outline_state_changed_or_busy');
+}
+function outlineConfirmationGuard(g,n,c,revision,chapter,cast,serialized){
+ identifier(c.editor);if(typeof c.token!=='string'||!/^[a-f0-9]{32}$/.test(c.token)||!Number.isSafeInteger(c.expiresAt)||c.outlineJson!==serialized||!Number.isSafeInteger(cast))throw Error('outline_confirmation_invalid');
+ const where="guild_id=? AND novel_id=? AND editor_id=? AND token=? AND expected_revision=? AND expected_chapter=? AND expected_cast_version=? AND outline_json=? AND expires_at=?";
+ const args=[g,n,c.editor,c.token,revision,chapter,cast,serialized,c.expiresAt];
+ return {where,args,sql:" AND EXISTS(SELECT 1 FROM community_novel_outline_candidates WHERE "+where+" AND expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))"};
 }
 // Optional editor-facing DB settings. No model or schedule can turn tracking on.
 // The configured daily run table is initialized by the editor panel before edits; blocking
@@ -135,7 +154,7 @@ export async function confirmOutlineCandidate(db,g,n,editor,token,{excluded=[],e
  checkScope(g,n);identifier(editor);if(typeof token!=='string'||!/^[a-f0-9]{32}$/.test(token))throw Error('outline_confirmation_invalid');
  const c=await db.prepare("SELECT * FROM community_novel_outline_candidates WHERE guild_id=? AND novel_id=? AND editor_id=? AND token=? AND expires_at>=?").bind(g,n,editor,token,Date.now()).first();
  if(!c||c.expected_cast_version!==expectedCastVersion)throw Error('outline_confirmation_stale');
- return saveApprovedOutline(db,g,n,JSON.parse(c.outline_json),{editorApproved:true,expectedRevision:c.expected_revision,expectedChapter:c.expected_chapter,expectedCastVersion,excluded,blockDaily:true});
+ return saveApprovedOutline(db,g,n,JSON.parse(c.outline_json),{editorApproved:true,expectedRevision:c.expected_revision,expectedChapter:c.expected_chapter,expectedCastVersion,excluded,blockDaily:true,confirmation:{editor,token,outlineJson:c.outline_json,expiresAt:c.expires_at}});
 }
 export async function cancelOutlineCandidate(db,g,n,editor,token){
  checkScope(g,n);identifier(editor);if(typeof token!=='string'||!/^[a-f0-9]{32}$/.test(token))throw Error('outline_confirmation_invalid');
