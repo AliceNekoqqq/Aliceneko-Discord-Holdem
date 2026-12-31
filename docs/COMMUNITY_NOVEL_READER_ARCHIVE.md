@@ -2,7 +2,7 @@
 
 ## 当前交付
 
-独立模块 community-novel-reader-archive.mjs，未接 Discord 入口、未启用生产数据或定时任务。它不是自动生成摘要，也不会自行给真实群友分配关系、战斗力或标签。当前只支持人工精选已公开小说正文中的原句：
+独立模块 community-novel-reader-archive.mjs 与独立 Discord 面板 helper community-novel-reader-archive-panel.mjs 已实现，未接共享面板入口、未启用生产数据或定时任务。它不是自动生成摘要，也不会自行给真实群友分配关系、战斗力或标签。当前只支持人工精选已公开小说正文中的原句：
 
 - **名场面 · 编辑精选原文**：一章一条逐字摘录（8–320 UTF-16 单元），从已审核、已确认发布的原帖选择，不自行编造标题或内容。
 - **卷末回顾 · 编辑精选串读**：1–30 个连续且全部已公开的章号，每章一条原文摘录，按章号排序；这不是全量剧情或 AI 总结，也不读取后续大纲。卷界由编辑明确选择，暂不依赖尚未集成的卷级故事规划。
@@ -15,7 +15,7 @@ API 接收已通过 Discord 签名校验的 interaction；直接复用 canUseNov
 1. 运行 `previewReaderArchive(env, interaction, {kind:'highlight',selections:[{chapterNo:1,quote:'从第 1 章已公开正文选取的逐字原句'}]})`，或 `kind:'recap'`，selections 逐章连续提供。仅当前编辑可调用；从已审核和 publication.status=published 的章节校验字面一致性及原帖标识后保存私密预览。返回 id、起止章、已选摘录及 state；同一编辑与完全相同的素材重复提交为同一 id。它不把内容公开。当前预览初始化独立的新表和索引；不改现有表。
 2. 编辑使用 `readReaderArchivePreview(env,interaction,id,{offset:0,limit:3})` 私密逐页查看同一预览（原创建者权限与所有证据重新核验，失效/他人预览返回 null），确认已审阅所有预览页（明确告诉用户是摘录而不是自动总结）后，运行 `approveReaderArchive(env,interaction,id)`。只允许原预览创建者在当前合法编辑权限内确认，绑定精确 id，不信任下一次传入的文本、章节或身份。重复成功确认不会多建记录。章节/原帖发生变化、未公开、内容无证据时返回 false，不公开。
 3. `listReaderArchive(env,interaction,{kind:'highlight',offset:0,limit:8})` / `kind:'recap'`：只读分页目录，limit 1–10，默认同时展示两种。
-4. `readReaderArchive(env,interaction,id,{offset:0,limit:3})`：同一 SQL 快照重新核对内容和来源后返回公开摘录页，limit 1–3；失效或未批准条目返回 null。对外只包含章节号、章节原标题、摘录、原帖 threadId 等公开元数据，不包含 jobId、creatorId 或 messageId。目录与详情均为 SELECT-only，尚未创建归档表时返回空目录/空详情，不触发迁移。
+4. `readReaderArchive(env,interaction,id,{offset:0,limit:3})`：同一 SQL 快照重新核对内容和来源后返回公开摘录页，limit 1–3；失效或未批准条目返回 null。对外只包含章节号、章节原标题、摘录、原帖 threadId 等公开元数据，不包含 jobId、creatorId 或 messageId。目录与详情均为 SELECT-only，尚未创建归档表时返回空目录/空详情，不触发迁移。另有 `listReaderArchivePreviews(env,interaction,{offset,limit})` 私密列出当前编辑本人有效未批准预览，不能读其他编辑的预览。
 5. `hideReaderArchive(env,interaction,id)`：当前授权编辑可隐藏本作用域条目，包括来源已失效的记录；隐藏后该完全相同预览 id 不得重新启用（防止旧确认按钮复活）。要恢复展示需重新选择内容；后续可在 UI 新增显式编辑/重新确认流程。普通读者不可创建、批准、隐藏。
 
 ## 防剧透与失效策略
@@ -24,15 +24,22 @@ API 接收已通过 Discord 签名校验的 interaction；直接复用 canUseNov
 
 本模块仅给公开章节附加摘录，不抓取 Discord 聊天记录，不导出全部正文，不推断真实群友关系，也不把尚未出版的角色、设定和卷大纲混入公共视图。所有 SQL 绑定参数；源查询仅检查选定引文存在并读取必要元数据，避免加载整卷正文。当前公开查询不依赖任何新后台轮询。
 
-## 建议 UI 接入（独立后续变更）
+## 已实现的面板 helper 与共享路由接入（独立后续变更）
 
 - 普通读者：从小说大厅/阅读目录的次级按钮“故事回顾”进入，分为“名场面 · 精选原文”“卷末回顾 · 逐章精选”。保持现有 Discord 行/按钮总数、返回键、分页约束和 actor-bound custom_id，不增加新顶层斜杠指令（已有子命令上限）。
-- 目录列表显示“第 N 章 · 名场面”或“第 N–M 章 · 卷末精选回顾”；每页详情最多 3 段。标题、摘录作为普通文本转义 Discord Markdown，逐条显示“第 N 章 原标题”及经已校验 guild/threadId 构造的 `https://discord.com/channels/<guild>/<thread>` 链接。始终 `allowed_mentions:{parse:[]}`，遵守 embed 4096/6000 等尺寸限制；摘录可自然换行。没有公开记录时展示“暂无编辑精选”，不能向读者透露私密候选数或失效原因。
-- 编辑控制台：“精选档案”页：名场面单次 modal 输入章号及原文；短卷回顾可使用多行表单，提交“章号|原句”的逐章摘录，解析为 selections。长卷（超过单一 Discord modal 容量）另做 owner-bound 持久草稿、追加/删除章节和预览分页流程，不能把整卷文本塞入 custom_id 或单次消息。
-- 预览页必须私密、逐页可读；明确显示“**原文摘录，不是 AI 总结**”，审批按钮载荷包含目标 id（长度 34 字符）、操作者绑定字段及页码。批准/隐藏二次确认，回调重校验编辑身份与 id；按模块返回 true/false 显示结果。不能让旧按钮误确认另一条精选；隐藏操作可从编辑管理页或已批准详情发起。尚未批准的预览仅发起编辑可见，不通过公共目录泄露。
+- 目录列表显示“第 N 章 · 名场面”或“第 N–M 章 · 卷末精选回顾”；每页详情 1 段，确保完整摘录不被 Discord 限制截断。最多五条目录记录/页，原句短摘录便于区分同章多个精选。标题、摘录作为普通文本转义 Discord Markdown，逐条显示“第 N 章 原标题”及经已校验 guild/threadId 构造的 `https://discord.com/channels/<guild>/<thread>` 链接。始终 `allowed_mentions:{parse:[]}`，遵守 embed 4096/6000 等尺寸限制；摘录可自然换行。没有公开记录时展示“暂无编辑精选”，不能向读者透露私密候选数或失效原因。
+- 编辑控制台：“精选档案”页：名场面单次 modal 输入章号及原文；短卷回顾可使用多行表单，提交“章号|原句”的逐章摘录，解析为 selections。现有 helper 的 recap modal 支持 4000 字符内、最多30行，格式为“章号|原句”，不支持多行原句；原文按逐行逐字核验。超过容量的长卷另做 owner-bound 持久草稿、追加/删除章节的后续功能，不能把整卷文本塞入 custom_id 或单次消息。
+- 预览页必须私密、逐页可读；明确显示“**原文摘录，不是 AI 总结**”，审批按钮载荷包含目标 id（长度 34 字符）、操作者绑定字段及页码。批准/隐藏二次确认，回调重校验编辑身份与 id；预览最后一页才启用批准按钮，另有“我的待确认精选”恢复迷失的私密预览；按模块返回 true/false 显示结果。不能让旧按钮误确认另一条精选；隐藏操作可从编辑管理页或已批准详情发起。尚未批准的预览仅发起编辑可见，不通过公共目录泄露。
 - 后续可将同一批准预览机制用于编辑亲自撰写的回顾说明，但需设计证据关联、防剧透审核和人类确认，不可利用模型自动发布。不建议现在接入战力排行榜/真实人物关系推断；虚构关系/能力也需本人授权、明确剧情证据与单独编辑批准。
-- 接入路径建议仅 `community-novel-panel.mjs`（入口、菜单、交互处理、权限集合与分页）、对应面板/worker 回归测试，必要的样式复用现有 appearance 模块；不调整写作队列、现役手动文稿或 cron。涉及多人开发时应在手动编辑流水线的变更合并后再接入。
+- 共享面板接入只需下列插入点（合并长篇规划/手动流程后再完成，不在本 PR 改动共享文件）：
+  1. 在 `community-novel-panel.mjs` import `isReaderArchiveAction,isReaderArchiveInteraction,renderReaderArchivePanel,readerArchiveModalResponse,handleReaderArchiveInteraction`。
+  2. `novelPanelModalResponse(env,i)` 首行：若 `isReaderArchiveInteraction(i)`，直接返回 `readerArchiveModalResponse(env,i)`。这样原签名 Worker 的 type9 modal 走原有即时回调。
+  3. 内部 `handlePanel(env,i)` 首行：若 `isReaderArchiveInteraction(i)`，返回 `handleReaderArchiveInteraction(env,i)`；helper 独立检查 owner/当前 Guild、论坛、编辑与读者权限，并明确区分 type3 按钮和 type5 表单，不能绕过现有授权检查。原 `handleNovelPanelInteraction` 交付边界仍使用 `styleNovelSurface`，不得二次装饰。
+  4. 内部 `renderPanel(env,i,action,arg)` 首行：若 `isReaderArchiveAction(action)`，可调用 `renderReaderArchivePanel(env,i,action,String(arg??'0'))`。此入口仅承接只读渲染；批准/隐藏须经合法交互 helper。
+  5. 小说大厅原“章节目录 / 系统奖励图鉴”行加入 `button(i,'故事回顾','arc_home')`，共三按钮。编辑从故事回顾中的“精选档案管理”进入；编辑控制台若还有空间可加入 `button(i,'精选档案','arc_manage')`，但需与长篇规划入口协调，保持最多5行、手机端每行2–3个按钮。
+  6. 真实 Worker mock 回归：用签名 interaction 从大厅到详情；在编辑端开启 modal、提交 type5、待确认页、翻页及确认，检查 ACK 类型、唯一 custom_id ≤100 字符、私密 flags、普通参与者/跨账号拒绝、原帖失效即时隐藏。当前模块 helper 测试已验证 native payload/样式约束，但尚未接实际 Worker 入口，不声称完成真实 Discord 验收。
+- 不增加斜杠指令，不修改公共常驻帖/cron/现役待审稿、不发任何真实 Discord 请求。若要让已登记论坛公开大厅可直接打开故事回顾，应单独加入公开入口白名单并沿用现有 verifiedPublicSlot 校验，不能跳过帖子身份验证。
  
 ## 验证
 
-`node --test community-novel-reader-archive.test.mjs` 使用内存 SQLite/D1 mock，覆盖读者 SELECT-only、审批权限、编辑预览与重复确认、跨 guild/forum/novel、未公开/非连续范围、恶意/超长引文、公开分页、撤下/删除/替换来源全条失效、隐藏后旧确认不复活、编辑身份变化。无需生产数据库或密钥。纳入现有 community-novel*.test.mjs 的专项 CI。真实 Discord 展示与生产 CF/D1 未验收，需后续独立面板回归。
+`node --test community-novel-reader-archive.test.mjs` 使用内存 SQLite/D1 mock，覆盖读者 SELECT-only、审批权限、编辑预览与重复确认、跨 guild/forum/novel、未公开/非连续范围、恶意/超长引文、公开分页、撤下/删除/替换来源全条失效、隐藏后旧确认不复活、编辑身份变化。无需生产数据库或密钥。纳入现有 community-novel*.test.mjs 的专项 CI。追加 `node --test community-novel-reader-archive-panel.test.mjs` 5 个 native 交互 helper 测试：角色门槛、modal 与 type 审核、审批/隐藏/重复确认、跨页私密预览、撤下源失效、格式与边界、唯一按钮 ID、Markdown/链接和禁用 mention 保护。原基础 9 项测试仍通过。真实 Discord 展示与生产 CF/D1 未验收，共享 Worker 入口待合并后集成回归。
