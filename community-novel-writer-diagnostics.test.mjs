@@ -27,7 +27,7 @@ test('scope, malformed URL, redirect and failed requests never leak raw error te
  const fail=await runWriterDiagnostic(e,guild,'generate',{now:60000,fetcher:async()=>{throw Error(key)}});assert.equal(fail.reason,'network');assert(!JSON.stringify(fail).includes(key));
 });
 test('generation response must contain usable text and must not reveal key',async()=>{
- const e=env();const r=await runWriterDiagnostic(e,guild,'generate',{now:60000,fetcher:async()=>Response.json({choices:[{message:{content:key}}]})});assert.equal(r.reason,'invalid_response');assert(!JSON.stringify(r).includes(key));
+ const e=env();const r=await runWriterDiagnostic(e,guild,'generate',{now:60000,fetcher:async()=>Response.json({choices:[{message:{content:key}}]})});assert.equal(r.reason,'invalid_response_credential');assert(!JSON.stringify(r).includes(key));
 });
 
 test('editor-only diagnostic panel is private and generation requires explicit confirmation',async()=>{
@@ -42,4 +42,16 @@ test('editor-only diagnostic panel is private and generation requires explicit c
  const other={...editor,member:{user:{id:'333333333333333333'}}};
  const denied=await renderNovelPanel(e,other,'writer_diag');assert.match(denied.embeds[0].description,/没有相应权限/);
  const forged=await handleNovelPanelInteraction(e,{...other,data:{custom_id:'novel-panel:333333333333333333:writer_generate_yes:0'}});assert.match(forged.embeds[0].description,/不属于你|未开放/);
+});
+
+test('generation diagnostics identify reasoning-only, structured content and malformed provider response without raw data',async()=>{
+ for(const [data,reason] of [
+  [{choices:[{message:{content:null,reasoning_content:'private thought '+key}}]},'invalid_response_reasoning_only'],
+  [{choices:[{message:{content:[{type:'text',text:'O'},{type:'text',text:'K'}]}}]},'ok'],
+  [{error:{message:'private '+key}},'invalid_provider_response'],
+  [{choices:[{message:{content:''}}]},'invalid_response_empty'],
+ ]){
+  const e=env();const r=await runWriterDiagnostic(e,guild,'generate',{now:60000,fetcher:async()=>Response.json(data)});
+  assert.equal(r.reason,reason);assert(!JSON.stringify(r).includes(key));assert(!formatWriterDiagnostic(writerDiagnosticConfig(e),r).includes('private thought'));
+ }
 });
