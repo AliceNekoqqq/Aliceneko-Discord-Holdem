@@ -65,7 +65,7 @@ export async function publicSerialStatus(env,g,now=Date.now(),poll=null){
  if(auto){
   const at=run?.status==='active'?run.publish_at:completeToday?tomorrow.publishAt:today.publishAt;
   schedule=at>now?'计划更新 '+stamp(at,'F')+'（'+stamp(at)+'）':'已到计划发布时间 · 等待审核／发布';
- }else if(daily)schedule='每日策划已开启 · 章节由编辑确认发布';
+ }else if(daily)schedule='每日连载已开启 · 章节由编辑确认发布';
  let ballot='';
  if(poll?.status==='open'){
   if(!daily)ballot='投票开放 · 由管理员结算（无固定截止）';
@@ -91,7 +91,7 @@ export async function managedForumPayload(env,g,slot,posts=[],now=Date.now()){
   const recent=chapters.rows.map(c=>'第 '+c.chapter_no+' 章 · '+clip(c.title,32)+' '+link(g,c.thread_id)).join('\n');
   // Canon and outlines may contain secret future facts. Use only a literal public prose excerpt.
   const excerpt=source?.body?clip(source.body.replace(/\s+/g,' '),150):'尚未解锁正文。';
-  return msg('## 【系统终端 · 红小豆】\n*我们永远不知道 SOYO 的系统奖励有多丰厚。*\n\n**连载档案** · 已公开 '+chapters.total+' 章\n'+(latest?'当前篇章：第 '+latest.chapter_no+' 章 · '+clip(latest.title,45):'当前篇章：序章待解锁')+'\n'+status.progress+'\n'+status.schedule+'\n'+(status.ballot?'**主线抉择** · '+status.ballot+'\n':'')+'\n**剧情回顾 · 已公开正文摘录**\n'+excerpt+'\n\n**终端入口**\n'+(links.join('\n')||'常驻终端初始化中。')+'\n\n**近期章节**\n'+(recent||'等待首章解锁。')+'\n\n点击按钮打开个人终端（仅自己可见）。',[row(btn('章节目录','catalog'),btn('共创中心','community'),btn('奖励图鉴','rewards'),...(latest?[urlBtn('最新章节',link(g,latest.thread_id))]:[]))]);
+  return msg('## 【系统终端 · 红小豆】\n**身为服主的我，竟然觉醒了三角洲行动系统**\n*我们永远不知道 SOYO 的系统奖励有多丰厚。*\n\n**连载档案** · 已公开 '+chapters.total+' 章\n'+(latest?'当前篇章：第 '+latest.chapter_no+' 章 · '+clip(latest.title,45):'当前篇章：序章待解锁')+'\n'+status.progress+'\n'+status.schedule+'\n'+(status.ballot?'**主线抉择** · '+status.ballot+'\n':'')+'\n**剧情回顾 · 已公开正文摘录**\n'+excerpt+'\n\n**终端入口**\n'+(links.join('\n')||'常驻终端初始化中。')+'\n\n**近期章节**\n'+(recent||'等待首章解锁。')+'\n\n点击按钮打开个人终端（仅自己可见）。',[row(btn('章节目录','catalog'),btn('共创中心','community'),btn('奖励图鉴','rewards'),...(latest?[urlBtn('最新章节',link(g,latest.thread_id))]:[]))]);
  }
  if(slot==='cast')return msg('## 【系统 · 参演登记】\n群友参演登记处 · 自愿申请虚构人物卡，本人确认后才用于创作。性格、语气、身份和演绎许可仅在私密面板中填写；不要在公开评论中提供私人信息。可以随时撤回后续授权，已发布章节不自动删除。',[row(btn('申请／管理角色','card'),btn('小说大厅','home'))]);
  if(slot==='rewards'){
