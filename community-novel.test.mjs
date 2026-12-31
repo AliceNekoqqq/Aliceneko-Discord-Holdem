@@ -1085,3 +1085,114 @@ test('all review pagination controls including disabled indicators use distinct 
   assert.ok(buttons.some(b=>b.label==='批准当前稿件'&&!b.disabled));
  }
 });
+
+test('explicit manual editor button runs plan, writer, independent review, at most one revision and human decision even with automatic flags off',async()=>{
+ const {db,sqlite,env:base}=await editorialSetup();
+ const env={...base,DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_DAILY_ENABLED:'0',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'0',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0',COMMUNITY_NOVEL_AUTO_REVISE_ENABLED:'0',COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED:'0',GEMINI_NOVEL_PLAN_MODEL:'planner-model',GEMINI_WRITER_MODEL:'writer-model'};
+ const {runManualEditorTick,readManualEditorStatus}=await import('./community-novel-manual-editor.mjs');
+ const i={type:3,guild_id:G,channel_id:F,member:{user:{id:M}}};
+ const button=(p,label)=>{const b=p.components.flatMap(r=>r.components).find(b=>b.label===label);assert.ok(b,label);return b;};
+ const click=async(p,label,who=i)=>handleNovelPanelInteraction(env,{...who,data:{custom_id:button(p,label).custom_id}});
+ let e=await renderNovelPanel(env,i,'editor');let confirm=await click(e,'完整写稿');
+ assert.match(confirm.content,/最多五次模型请求/);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n,0);
+ const oldConfirm=confirm;
+ await click(confirm,'取消');assert.equal(await readNovelDraft(db,G,'soyo'),null);
+ // Other user cannot start editor workflow even using an owner-bound custom ID.
+ await click(confirm,'确认',{...i,member:{user:{id:T}}});assert.equal(await readNovelDraft(db,G,'soyo'),null);
+ const started=await click(confirm,'确认');assert.match(started.content,/已确认本章完整写稿|完整写稿/);
+ let job=await readNovelDraft(db,G,'soyo');const source=job.jobId;assert.equal(job.status,'planning');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM ai_writing_jobs WHERE status='queued'").get().n,1);
+ await click(oldConfirm,'确认');assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n,2);
+ assert.equal((await runNovelDailyTick(env)).status,'disabled');
+ assert.equal((await runManualEditorTick(env)).status,'plan_pending');
+ assert.equal(await rejectNovelDraft(db,G,'soyo',source),false);
+ const calls=[];const plan=JSON.stringify({arc:'失踪怪事',chapters:[{chapter:1,goal:'苏幽璃的服主身份',beats:['群友察觉服主消失','进入小说虚构系统任务'],hook:'任务奖励仍有秘密'}]});
+ const fetcher=async(url,o)=>{const req=JSON.parse(o.body),brief=JSON.parse(req.messages[1].content);calls.push({model:req.model,brief});const raw=brief.purpose===PLAN_PURPOSE?plan:brief.purpose===REVIEW_PURPOSE?(calls.length===3?reviewRevise():reviewPass()):make();return Response.json({choices:[{message:{content:raw},finish_reason:'stop'}]});};
+ assert.equal((await runWritingJob(env,fetcher)).status,'draft');
+ assert.equal(calls[0].model,'planner-model');assert.equal(calls[0].brief.writing_skill.version,SOYO_WRITING_SKILL.version);
+ assert.equal((await readNovelDraft(db,G,'soyo')).status,'planning');assert.equal((await runWritingJob(env,fetcher)).idle,true);
+ assert.equal((await runManualEditorTick(env)).status,'writer_queued');assert.equal((await runManualEditorTick(env)).status,'writer_queued');
+ assert.equal((await runWritingJob(env,fetcher)).status,'draft');
+ assert.equal(calls[1].model,'writer-model');assert.equal(calls[1].brief.daily_plan.goal,'苏幽璃的服主身份');
+ assert.equal((await readNovelReviewPage(db,G,'soyo')).valid,false);
+ await assert.rejects(approveNovelChapter(db,G,'soyo',source,make()),/manual_editor_review_pending/);
+ const slash=await handleNovelCommand(env,{...i,type:2,data:{options:[{name:'小说',options:[{name:'通过',options:[{name:'任务',value:source}]}]}]}});assert.match(slash.data.content,/独立审稿流程尚未结束/);assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+ assert.equal((await runManualEditorTick(env)).status,'review_queued');
+ assert.equal((await runManualEditorTick(env)).status,'review_pending');
+ assert.equal((await runWritingJob(env,fetcher)).status,'draft');assert.equal(calls[2].model,'review-model');
+ assert.equal((await runManualEditorTick(env)).status,'revision_queued');job=await readNovelDraft(db,G,'soyo');assert.notEqual(job.jobId,source);
+ assert.equal((await runWritingJob(env,fetcher)).status,'draft');assert.equal(calls[3].model,'writer-model');assert.ok(calls[3].brief.editorial_revision);
+ assert.equal((await runManualEditorTick(env)).status,'review_queued');
+ assert.equal((await runWritingJob(env,fetcher)).status,'draft');assert.equal(calls[4].model,'review-model');
+ assert.equal((await runManualEditorTick(env)).reason,'manual_review_pass');
+ assert.equal((await runManualEditorTick(env)).status,'human_review');assert.equal((await runWritingJob(env,fetcher)).idle,true);assert.equal(calls.length,5);
+ assert.equal((await readManualEditorStatus(env,G)).phase,'human');
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+ e=await renderNovelPanel(env,i,'editor');const draft=await click(e,'审稿');assert.equal(button(draft,'批准当前稿件').disabled,false);
+ const yes=await click(draft,'批准当前稿件');await click(yes,'确认');
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,1);assert.equal(await readNovelDraft(db,G,'soyo'),null);
+ assert.equal((await runManualEditorTick(env)).status,'idle');assert.equal((await readDailyStatus(db,G,'soyo')),null);
+});
+test('failed and unknown manual planner outcomes only permit explicit exact-job release; old confirmation cannot start again',async()=>{
+ const {startManualEditor,manualStartSnapshot,runManualEditorTick}=await import('./community-novel-manual-editor.mjs');
+ for(const failure of ['503','unknown']){
+  const {db,sqlite,env:base}=await editorialSetup(),env={...base,COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'0',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0'};
+  const snapshot=await manualStartSnapshot(env,G);
+  const started=await startManualEditor(env,G,snapshot.chapter,snapshot.jobCount);assert.ok(started.planId);
+  let requests=0;const f=async()=>{requests++;if(failure==='unknown')throw Error('timeout');return new Response('unavailable',{status:503});};
+  const r=await runWritingJob(env,f);assert.equal(r.status,failure==='unknown'?'unknown':'blocked');
+  assert.equal((await runManualEditorTick(env)).status,'manual_plan_failed');assert.equal((await runManualEditorTick(env)).status,'manual_plan_failed');
+  const job=await readNovelDraft(db,G,'soyo');assert.equal(job.status,r.status);assert.match(job.error,/manual_plan_/);
+  assert.equal(await rejectNovelDraft(db,G,'soyo',started.planId),false);assert.equal(await rejectNovelDraft(db,G,'soyo',started.jobId),true);
+  assert.equal((await startManualEditor(env,G,snapshot.chapter,snapshot.jobCount)).status,'stale_or_busy');
+  assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(requests,1);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ai_writing_jobs').get().n,2);
+  assert.ok((await manualStartSnapshot(env,G)).jobCount>snapshot.jobCount);
+ }
+});
+test('manual editor never adopts existing pending manuscript, hijacks daily batches or sells a stale authorization',async()=>{
+ const {startManualEditor,manualStartSnapshot,runManualEditorTick}=await import('./community-novel-manual-editor.mjs');
+ const {db,sqlite,env:base}=await editorialSetup(),env={...base,COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'0',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0'};
+ let s=await manualStartSnapshot(env,G);const legacy=await queueNovelChapter(db,G,'soyo');complete(sqlite,legacy.jobId,make());
+ assert.equal((await startManualEditor(env,G,s.chapter,s.jobCount)).status,'stale_or_busy');
+ assert.equal((await runManualEditorTick(env)).status,'idle');assert.equal((await readNovelDraft(db,G,'soyo')).raw,make());
+ await rejectNovelDraft(db,G,'soyo',legacy.jobId);
+ // An active daily batch with no pending job must still reject manual entry.
+ sqlite.prepare("INSERT INTO community_novel_daily_runs(guild_id,novel_id,day,start_chapter,target_chapter,publish_at,created_at,status) VALUES(?,?,?,?,?,?,?,'active')").run(G,'soyo','2027-01-01',0,3,Date.now(),Date.now());
+ assert.equal((await manualStartSnapshot(env,G)).status,'daily_active');
+ sqlite.prepare("UPDATE community_novel_daily_runs SET status='complete'").run();
+ s=await manualStartSnapshot(env,G);const m=await startManualEditor(env,G,s.chapter,s.jobCount);
+ const card=await applyNpc(db,G,'soyo',T,{alias:'授权群友',personality:'谨慎',voice:'直率',role:'协作者'});await confirmNpc(db,G,'soyo',T,card.revision);
+ let calls=0;assert.equal((await runWritingJob(env,async()=>{calls++;throw Error('forbidden');})).idle,true);
+ assert.equal((await runManualEditorTick(env)).status,'manual_plan_failed');
+ assert.equal((await readNovelDraft(db,G,'soyo')).status,'blocked');assert.equal(calls,0);
+ assert.equal(await rejectNovelDraft(db,G,'soyo',m.jobId),true);
+});
+test('manual independent review failures preserve the exact manuscript and never trigger automatic approval or another request',async()=>{
+ const {startManualEditor,manualStartSnapshot,runManualEditorTick,readManualEditorStatus}=await import('./community-novel-manual-editor.mjs');
+ const {db,sqlite,env}=await editorialSetup(); // even ALL auto-review/approve/revise flags on, manual means no auto approval
+ const s=await manualStartSnapshot(env,G),j=await startManualEditor(env,G,s.chapter,s.jobCount);
+ const plan=JSON.stringify({arc:'第一章',chapters:[{chapter:1,goal:'呈现社区梗',beats:['引入服主','虚构经历'],hook:'系统谜团'}]});
+ let calls=0;const f=async()=>{calls++;if(calls===3)return new Response('unavailable',{status:503});return Response.json({choices:[{message:{content:calls===1?plan:make()},finish_reason:'stop'}]});};
+ await runWritingJob(env,f);await runManualEditorTick(env);
+ await runWritingJob(env,f);await runManualEditorTick(env);
+ await runWritingJob(env,f);assert.equal((await runManualEditorTick(env)).reason,'http_503');
+ assert.equal((await readManualEditorStatus(env,G)).writerStatus,'draft');
+ assert.equal((await readManualEditorStatus(env,G)).phase,'human');
+ assert.equal((await readNovelDraft(db,G,'soyo')).raw,make());
+ assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(calls,3);
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+ assert.equal(await rejectNovelDraft(db,G,'soyo',j.jobId),true);
+ assert.equal((await runManualEditorTick(env)).status,'idle');
+});
+test('manual revision lineage cannot generate a second revision even when the second reviewer requests it',async()=>{
+ const {startManualEditor,manualStartSnapshot,runManualEditorTick,readManualEditorStatus}=await import('./community-novel-manual-editor.mjs');
+ const {db,env}=await editorialSetup();
+ const s=await manualStartSnapshot(env,G);await startManualEditor(env,G,s.chapter,s.jobCount);
+ const plan=JSON.stringify({arc:'第一章',chapters:[{chapter:1,goal:'群梗',beats:['引入服主','虚构经历'],hook:'系统谜团'}]});
+ let calls=0;const f=async()=>{calls++;return Response.json({choices:[{message:{content:calls===1?plan:[3,5].includes(calls)?reviewRevise():make()},finish_reason:'stop'}]});};
+ for(let k=0;k<5;k++){await runWritingJob(env,f);await runManualEditorTick(env);}
+ assert.equal((await readManualEditorStatus(env,G)).reason,'revision_limit');
+ assert.equal((await runManualEditorTick(env)).status,'human_review');assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(calls,5);
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+});
