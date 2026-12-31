@@ -25,17 +25,23 @@ const remember=(db,g,n,u,guard)=>db.prepare("INSERT INTO community_novel_cast_co
 const bump=(db,g,n,u,guard)=>db.prepare("INSERT INTO community_novel_cast_versions(guild_id,novel_id,version) SELECT ?,?,1 WHERE "+eligible(guard)+" ON CONFLICT(guild_id,novel_id) DO UPDATE SET version=version+1").bind(g,n,g,n,u,...guard.args);
 const invalidate=(db,g,n,u,guard)=>db.prepare("UPDATE ai_writing_jobs SET status='blocked',brief='{}',draft='',error='novel_cast_changed',updated_at=? WHERE status='queued' AND id IN (SELECT job_id FROM community_novel_cast_jobs WHERE guild_id=? AND novel_id=?) AND "+eligible(guard)).bind(Date.now(),g,n,g,n,u,...guard.args);
 export async function getNpc(db,g,n,u){scope(g,n,u);await initCastSchema(db);return db.prepare('SELECT alias,profile,status,revision FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=?').bind(g,n,u).first();}
-export async function applyNpc(db,g,n,u,card){
+export async function applyNpc(db,g,n,u,card,expectedRevision=null){
  scope(g,n,u);await initCastSchema(db);
- const p=normalizeNpc(card),rev=crypto.randomUUID(),now=Date.now(),guard=activeGuard(p.alias);
+ if(expectedRevision!==null&&!key(expectedRevision))throw Error('invalid_revision');
+ const p=normalizeNpc(card),rev=crypto.randomUUID(),now=Date.now(),baseGuard=activeGuard(p.alias);
+ const guard={sql:baseGuard.sql+' AND (? IS NULL OR revision=?)',args:[...baseGuard.args,expectedRevision,expectedRevision]};
  // Restrict total cards, including withdrawn aliases, so the suppression list stays bounded.
  const w=await db.prepare('SELECT 1 AS found FROM community_novels WHERE guild_id=? AND id=?').bind(g,n).first();if(!w)throw Error('novel_not_found');
  const r=await db.batch([
- db.prepare("INSERT INTO community_novel_cast(guild_id,novel_id,user_id,alias,profile,status,revision,updated_at) SELECT ?,?,?,?,?, 'pending',?,? WHERE (SELECT COUNT(*) FROM community_novel_cast WHERE guild_id=? AND novel_id=?)<24 AND NOT EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=?) ON CONFLICT(guild_id,novel_id,user_id) DO NOTHING").bind(g,n,u,p.alias,JSON.stringify(p),rev,now,g,n,g,n,u),
+ db.prepare("INSERT INTO community_novel_cast(guild_id,novel_id,user_id,alias,profile,status,revision,updated_at) SELECT ?,?,?,?,?, 'pending',?,? WHERE (SELECT COUNT(*) FROM community_novel_cast WHERE guild_id=? AND novel_id=?)<24 AND NOT EXISTS(SELECT 1 FROM community_novel_cast WHERE guild_id=? AND novel_id=? AND user_id=?) AND (? IS NULL OR ?='new') ON CONFLICT(guild_id,novel_id,user_id) DO NOTHING").bind(g,n,u,p.alias,JSON.stringify(p),rev,now,g,n,g,n,u,expectedRevision,expectedRevision),
  // Only active -> pending changes what the writer can use; a never-confirmed application cannot cancel another chapter.
  remember(db,g,n,u,guard),bump(db,g,n,u,guard),invalidate(db,g,n,u,guard),
- db.prepare("UPDATE community_novel_cast SET profile=?,status='pending',revision=?,updated_at=? WHERE guild_id=? AND novel_id=? AND user_id=? AND alias=? AND revision<>?").bind(JSON.stringify(p),rev,now,g,n,u,p.alias,rev)]);
- if(!(r[0].meta?.changes||r[4].meta?.changes))throw Error('novel_npc_alias_locked_or_full');
+ db.prepare("UPDATE community_novel_cast SET profile=?,status='pending',revision=?,updated_at=? WHERE guild_id=? AND novel_id=? AND user_id=? AND alias=? AND revision<>? AND (? IS NULL OR revision=?)").bind(JSON.stringify(p),rev,now,g,n,u,p.alias,rev,expectedRevision,expectedRevision)]);
+ if(!(r[0].meta?.changes||r[4].meta?.changes)){
+  const current=expectedRevision===null?null:await getNpc(db,g,n,u);
+  if(expectedRevision!==null&&(expectedRevision==='new'?!!current:current?.revision!==expectedRevision))throw Error('novel_npc_revision_changed');
+  throw Error('novel_npc_alias_locked_or_full');
+ }
  return getNpc(db,g,n,u);
 }
 export async function confirmNpc(db,g,n,u,revision){
