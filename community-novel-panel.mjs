@@ -401,18 +401,22 @@ export async function handleNovelPanelInteraction(env,i){
 // A fast direct Discord message update avoids relying solely on a delayed webhook PATCH.
 // A slow read immediately returns a real retryable message instead of leaving Discord's button spinning.
 function within(promise,ms){return new Promise(resolve=>{const t=setTimeout(()=>resolve(null),ms);promise.then(v=>{clearTimeout(t);resolve(v);},()=>{clearTimeout(t);resolve(null);});});}
-export async function respondNovelReviewClick(env,i,ctx,patch,{render=handleNovelPanelInteraction,fastMs=1000,slowMs=7500}={}){
+export async function respondNovelReviewClick(env,i,ctx,patch,{render=handleNovelPanelInteraction,fastMs=90,slowMs=7500}={}){
  const parsed=parse(i);
  if(!parsed||parsed.action!=='draft'||!authorized(env,i,'draft'))return {type:4,data:styleNovelSurface(base('此面板不属于你，或功能未开放。'),{action:'draft'})};
  const page=validPage(Number(parsed.arg))?Number(parsed.arg):1;
  const fallback=(text)=>styleNovelSurface(base(text,[row(button(i,'重试读取','draft',page,1),button(i,'返回控制台','editor'))]),{action:'draft'});
  const update=Boolean(Number(i.message?.flags)&64);
  const toResponse=payload=>{const {flags,...data}=payload;return update?{type:7,data}:{type:4,data:{...data,flags:64}};};
+ // Reserve nearly all of Discord's three-second acknowledgement window for network and signature overhead.
+ const started=Date.now();
  const task=Promise.resolve().then(()=>render(env,i)).catch(()=>fallback('审稿读取失败，已保留原稿，请稍后重试。'));
  const ready=await within(task,fastMs);
  if(ready)return toResponse(ready);
+ console.info('novel_review_deferred',{elapsedMs:Date.now()-started});
  ctx.waitUntil((async()=>{
-  const result=await within(task,slowMs)||fallback('审稿读取超时，原稿未改动。请重试读取。');
+  const timely=await within(task,slowMs);if(!timely)console.warn('novel_review_read_timeout');
+  const result=timely||fallback('审稿读取超时，原稿未改动。请重试读取。');
   const {flags,...data}=result;
   try{if(await patch(data)===false){const {flags:ignored,...retry}=fallback('审稿界面更新失败，原稿未改动。请重试读取。');await patch(retry);}}catch{console.warn('novel_review_patch_failed');}
  })());
