@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards} from './community-novel.mjs';
+import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,recoverCompleteNovelDraft,NOVEL_BODY_MAX,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards} from './community-novel.mjs';
 import {canUseNovel,canParticipateNovel,handleNovelCommand,handleNovelBranchButton} from './community-novel-ui.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
 import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema} from './community-novel-forum.mjs';
 import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} from './community-novel-cast.mjs';
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
-import {runWritingJob} from './gemini-writing-jobs.mjs';
+import {runWritingJob,NOVEL_CHAPTER_OUTPUT_CAP,NOVEL_REVIEW_BRIEF_CAP} from './gemini-writing-jobs.mjs';
 import {writingSkill,SOYO_WRITING_SKILL} from './community-novel-writing-skill.mjs';
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
@@ -18,7 +18,7 @@ import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemRe
 import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload as rawManagedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
 import {parseDailyPlan,readDailyPlan,PLAN_PURPOSE} from './community-novel-planning.mjs';
-import {runEditorialTick,parseEditorialReview,readEditorialStatus,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
+import {runEditorialTick,parseEditorialReview,readEditorialStatus,buildEditorialBrief,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
 // Walkthrough assertions should read what Discord displays, not just the legacy content field.
 function visiblePanel(p){
  assert.equal(p.content,'');
@@ -59,7 +59,7 @@ test('approved canon and previous prose are carried into the next Gemini request
  const res=await runWritingJob({CHAT_DB:db,GEMINI_WRITER_API_KEY:'not-a-real-key',GEMINI_WRITER_BASE_URL:'https://example.test'},async(url,o)=>{request=JSON.parse(o.body);return Response.json({choices:[{message:{content:raw},finish_reason:'stop'}]});});
  assert.equal(res.status,'draft');assert.equal(request.model,'pggo-gemini-3.8-flash');
  assert.equal(JSON.parse(request.messages[1].content).target,1);
- assert.equal(request.max_tokens,8192);
+ assert.equal(request.max_tokens,NOVEL_CHAPTER_OUTPUT_CAP);
  assert.match(request.messages[1].content,/我们永远不知道soyo的系统奖励有多丰厚/);
  assert.match(request.messages[1].content,/整周不见/);
  assert.equal((await readNovelDraft(db,'guild-a','soyo')).raw,raw);
@@ -894,4 +894,41 @@ test('native terminal styling preserves clicks, visibility, mobile rows and publ
  assert.equal(sent.length,count);
  assert.equal((await readManagedForum(env,G)).posts.find(p=>p.slot==='home').thread_id,home.thread_id);
  assert.ok(edits.some(e=>e.thread===home.thread_id&&e.body.content===''&&e.body.embeds?.length===1));
+});
+
+test('long but complete prose survives generation, editorial context, manual review and attachment publication',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');
+ const {jobId}=await queueNovelChapter(db,G,'soyo');
+ const body='甲'.repeat(NOVEL_BODY_MAX-2)+'终章',raw=JSON.stringify({...JSON.parse(make()),body});
+ assert.equal(parseChapter(raw).body,body);assert.throws(()=>parseChapter(JSON.stringify({...JSON.parse(raw),body:body+'一'})),/invalid_body/);
+ const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(jobId).brief);
+ assert.match(brief.requirements,/仅作参考而非上限/);
+ const review=buildEditorialBrief(brief,raw);assert.ok(review.length<=NOVEL_REVIEW_BRIEF_CAP);assert.equal(JSON.parse(review).candidate.body,body);
+ const env={CHAT_DB:db,GEMINI_WRITER_API_KEY:'fake-secret',GEMINI_WRITER_BASE_URL:'https://example.test'};
+ await runWritingJob(env,async(url,o)=>{assert.equal(JSON.parse(o.body).max_tokens,NOVEL_CHAPTER_OUTPUT_CAP);return Response.json({choices:[{message:{content:raw},finish_reason:'stop'}]});});
+ await approveNovelChapter(db,G,'soyo',jobId,raw);
+ assert.equal((await readNovelChapter(db,G,'soyo',1)).body,body);
+ const payload=forumPayload({chapter_no:1,title:'长章',body,preview:'下一章'},null,JSON.parse(raw).branch_options);
+ assert.equal(await payload.body.get('files[0]').text(),'# 第001章 · 长章\n\n'+body);
+ const data=JSON.parse(payload.body.get('payload_json'));assert.equal(data.message.components[0].components.length,3);
+});
+test('length-marked complete JSON has a manual recovery path, but partial or stale jobs cannot be approved',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');await createNovel(db,F,'soyo');
+ const {jobId}=await queueNovelChapter(db,G,'soyo');
+ const raw=JSON.stringify({...JSON.parse(make()),body:'甲'.repeat(9500)});
+ complete(sqlite,jobId,raw.slice(0,-1),'needs_revision');
+ assert.equal(await recoverCompleteNovelDraft(db,G,'soyo',jobId),false);
+ assert.equal((await readNovelDraft(db,G,'soyo')).status,'needs_revision');
+ complete(sqlite,jobId,raw,'needs_revision');
+ assert.equal(await recoverCompleteNovelDraft(db,F,'soyo',jobId),false);
+ const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',DEVELOPER_DISCORD_USER_ID:M,COMMUNITY_NOVEL_TEST_GUILD_ID:G};
+ const i={guild_id:G,member:{user:{id:M}}},panel=await rawRenderNovelPanel(env,i,'draft','1');
+ const button=panel.components.flatMap(r=>r.components).find(c=>c.label==='恢复完整稿');assert.ok(button&&!button.disabled);
+ const denied=await rawHandleNovelPanelInteraction(env,{...i,type:3,member:{user:{id:T}},data:{custom_id:button.custom_id}});assert.equal((await readNovelDraft(db,G,'soyo')).status,'needs_revision');
+ await rawHandleNovelPanelInteraction(env,{...i,type:3,data:{custom_id:button.custom_id}});
+ assert.equal((await readNovelDraft(db,G,'soyo')).status,'draft');
+ assert.equal((await readNovelDraft(db,G,'soyo')).raw,raw);
+ assert.equal(await recoverCompleteNovelDraft(db,G,'soyo',jobId),false);
+ assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+ await approveNovelChapter(db,G,'soyo',jobId,raw);assert.equal((await readNovelChapter(db,G,'soyo',1)).body.length,9500);
 });
