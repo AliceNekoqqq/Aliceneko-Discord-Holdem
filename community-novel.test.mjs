@@ -14,7 +14,8 @@ import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './communi
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
 import {renderNovelPanel,handleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction} from './community-novel-panel.mjs';
 import {readerChapters,readerRewards} from './community-novel-reader.mjs';
-import {mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
+import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemReply} from './community-novel-system-chat.mjs';
+import {mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
 import {parseDailyPlan,readDailyPlan,PLAN_PURPOSE} from './community-novel-planning.mjs';
 import {runEditorialTick,parseEditorialReview,readEditorialStatus,REVIEW_PURPOSE} from './community-novel-editorial.mjs';
@@ -625,3 +626,32 @@ test('NPC self-service navigation remains usable when participation closes or th
  assert.match((await click(closed,{...reader,guild_id:F},back)).content,/不属于你|未开放/);
 });
 
+
+test('live system lobby only shows published prose and actual daily publication progress',async()=>{
+ const s=await managedSetup(),{env,db,sqlite}=s;
+ const now=Date.parse('2026-12-31T12:00:00+08:00');
+ const first=await queueNovelChapter(db,G,'soyo');const raw=JSON.stringify({...JSON.parse(make(1)),title:'公开大坝篇',body:'公开正文第一段。'.repeat(300),canon:{summary:'内部伏笔不公开',world:[],cast:[],threads:[]},preview:'未公开的预告标记'});complete(sqlite,first.jobId,raw);await approveNovelChapter(db,G,'soyo',first.jobId,raw);
+ const second=await queueNovelChapter(db,G,'soyo');const raw2=JSON.stringify({...JSON.parse(make(2)),title:'秘密第二章'});complete(sqlite,second.jobId,raw2);await approveNovelChapter(db,G,'soyo',second.jobId,raw2);
+ await initPublicationSchema(db);sqlite.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?, 'soyo',1,?,'published',?,?,?)").run(G,F,T,M,now);
+ const home=await managedForumPayload(env,G,'home',[],now);
+ assert.match(home.content,/系统终端/);assert.match(home.content,/当前篇章：第 1 章 · 公开大坝篇/);assert.match(home.content,/今日已公开 1 章 · 手动连载/);assert.match(home.content,/公开正文第一段/);
+ assert(!home.content.includes('秘密第二章'));assert(!home.content.includes('内部伏笔不公开'));assert(!home.content.includes('未公开的预告标记'));
+ const context=await novelSystemPublicContext(env,G,now);assert.equal(context.published,1);assert.equal(context.publicPreview,'');assert(!JSON.stringify(context).includes('内部伏笔不公开'));assert(!JSON.stringify(context).includes('秘密第二章'));
+ const next=await publicSerialStatus({...env,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1'},G,now,{status:'open',opened_at:now});
+ assert.match(next.progress,/今日已公开 1 章 · 计划 3 章/);assert.match(next.schedule,/计划更新 <t:/);assert.match(next.ballot,/最早自动结算 <t:/);assert.match(next.ballot,/管理员可提前结算/);
+ const manual=await publicSerialStatus(env,G,now,{status:'open',opened_at:now});assert.match(manual.ballot,/无固定截止/);
+ const tomorrow=await publicSerialStatus(env,G,now+86400000);assert.match(tomorrow.progress,/今日已公开 0 章/);
+});
+test('system persona is scoped to verified forum threads and sanitizes identifiers',async()=>{
+ const s=await managedSetup(),{env}=s;
+ const channel='711111111111111111',outside='722222222222222222',bad='733333333333333333';
+ const message={guild_id:G,channel_id:channel};
+ const mock=async(url)=>Response.json({id:url.split('/').at(-1),guild_id:G,type:11,parent_id:F});
+ assert.equal(await novelSystemScope(env,message,mock,1000),'inside');
+ assert.equal(await novelSystemScope(env,{...message,guild_id:outside},()=>{throw Error('must not fetch')},1000),'outside');
+ assert.equal(await novelSystemScope({...env,COMMUNITY_NOVEL_SYSTEM_CHAT_ENABLED:'0'},message,()=>{throw Error('must not fetch')},1000),'outside');
+ assert.equal(await novelSystemScope(env,{...message,channel_id:outside},async()=>Response.json({id:outside,guild_id:G,type:0,parent_id:F}),1000),'outside');
+ assert.equal(await novelSystemScope(env,{...message,channel_id:bad},async()=>new Response('',{status:403}),1000),'unknown');
+ assert(!novelSystemInput('测试 <@'+T+'> '+M).includes(T));assert(!novelSystemReply('测试 '+M).includes(M));
+ assert.match(novelSystemReply('奖励暂未解锁。'),/系统 · 红小豆/);
+});
