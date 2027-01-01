@@ -8,7 +8,7 @@ import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
 import {initPublicationSchema,readNovelPublication,readPublicationFloors,publishNovelChapter} from './community-novel-forum.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
 import {readNovelNextLink} from './community-novel-next-link.mjs';
-import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
+import {readForumProgress,retiredLegacyPoll,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 import {styleNovelSurface} from './community-novel-appearance.mjs';
 import {readManualRun} from './community-novel-manual-state.mjs';
 import {manualStartSnapshot,startManualEditor,readManualEditorStatus,formatManualEditorStatus} from './community-novel-manual-editor.mjs';
@@ -81,7 +81,7 @@ const runLabels={
  forum_unavailable:'读取论坛失败',tags_blocked:'更新标签失败',tags_updated:'已补齐标签',
  refresh_blocked:'更新受阻',refreshed:'已更新',published:'已创建',rejected:'发帖被拒绝',
  unknown:'发送结果未知，已锁定',pin_blocked:'大厅置顶受阻',pin_preserved:'保留其他置顶',
- pinned:'大厅已置顶',up_to_date:'内容已同步',pending_attention:'有帖子待处理',
+ pinned:'大厅已置顶',up_to_date:'内容已同步',pending_attention:'有帖子待处理',retired_legacy_poll:'旧投票入口已退役',
  failed:'维护中断',claimed_elsewhere:'其他任务已接手',inactive_or_busy:'维护已暂停或正在执行',disabled:'维护未配置'
 };
 const forumReasons={
@@ -124,7 +124,7 @@ async function forumPanel(env,i,logs=false,notice=''){
  }
  const map=new Map(s.posts.map(p=>[p.slot,p])),slots=Object.keys(forumSlots);
  const count=slots.filter(k=>map.get(k)?.status==='published').length;
- const issues=s.posts.filter(p=>p.status!=='published'||p.error);
+ const issues=s.posts.filter(p=>!retiredLegacyPoll(p)&&(p.status!=='published'||p.error));
  const rejected=issues.filter(p=>p.status==='rejected').length;
  const uncertain=issues.some(p=>['unknown','sending'].includes(p.status));
  const pin=s.pinState==='pinned'?'已登记置顶':last?.status==='pin_preserved'?'保留已有置顶':last?.status==='pin_blocked'?'置顶受阻':'待检查';
@@ -139,7 +139,7 @@ async function forumPanel(env,i,logs=false,notice=''){
   lines.push((!p?'○ ':published&&!p.error?'✓ ':'⚠ ')+name+' · '+label+(p?.error?' · '+forumReason(p.error,p.status):''));
  }
  const polls=s.posts.filter(p=>/^poll-\d+$/.test(p.slot));
- if(polls.length)lines.push('旧剧情投票帖 · 已保留 '+polls.filter(p=>p.status==='published').length+'，待处理 '+polls.filter(p=>p.status!=='published'||p.error).length+'（不再单独新建）');
+ if(polls.length)lines.push('旧剧情投票帖 · 已保留 '+polls.filter(p=>p.status==='published').length+'，已退役 '+polls.filter(retiredLegacyPoll).length+'，待处理 '+polls.filter(p=>!retiredLegacyPoll(p)&&(p.status!=='published'||p.error)).length+'（不再单独新建）');
  lines.push('','**运行记录**',last?'**最近执行** '+runTime(last)+' · '+runSource(last)+' · '+forumResult(last):'**最近执行** 暂无记录，首轮结束后显示。');
  if(s.enabled){
   if(!cron)lines.push('最近 20 轮内暂无定时记录。首次启用可等一分钟后刷新，仍无记录请检查定时触发器。');

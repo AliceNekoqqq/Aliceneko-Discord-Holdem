@@ -1674,3 +1674,50 @@ test('real-D1-shaped batch rejects application wrappers; enabled pinned catalog 
  assert.equal(latest.thread_id,home.thread_id);assert.equal(latest.message_id,home.message_id);assert.equal(latest.error,null);assert.match(latest.rendered,/已公开 1 章/);assert.match(latest.rendered,new RegExp(T));assert.doesNotMatch(latest.rendered,/剧情回顾 · 已公开正文摘录/);assert.equal(sent.length,4);
  assert.equal(edits.at(-1).thread,home.thread_id);
 });
+
+test('only explicitly missing legacy polls with a verified chapter footer retire; no repeated GET or POST',async()=>{
+ const {env,db,sqlite,fetcher,sent,edits}=await managedSetup();
+ const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());await approveNovelChapter(db,G,'soyo',j.jobId,make());
+ await initPublicationSchema(db);sqlite.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?,'soyo',1,?,'published',?,?,0)").run(G,F,T,M);
+ await openBranchPoll(db,G,'soyo',1,1000);await voteBranchPoll(db,G,'soyo',2,T,2);
+ await setManagedForum(env,G,true);
+ let now=Date.now(),oldGets=0,error=404,code=10003,homeMissing=false;
+ const oldThread='600000000000000011',oldMessage='600000000000000012',footer='600000000000000013';
+ let homeThread;
+ const requests=async(url,o)=>{
+  if(url.endsWith('/channels/'+oldThread)){
+   assert.equal(o.method,'GET');oldGets++;return Response.json({code},{status:error});
+  }
+  if(homeMissing&&url.endsWith('/channels/'+homeThread)&&o.method==='GET')return Response.json({code:10003},{status:404});
+  return fetcher(url,o);
+ };
+ const tick=()=>runManagedForumTick(env,{fetcher:requests,now});
+ for(let k=0;k<14;k++)await tick();
+ homeThread=(await readManagedForum(env,G)).posts.find(p=>p.slot==='home').thread_id;
+ assert.equal(sent.length,4);
+ sqlite.prepare("INSERT INTO community_novel_forum_posts(guild_id,forum_id,slot,status,thread_id,message_id,rendered,updated_at) VALUES(?,?,'poll-2','published',?,?,'legacy',0)").run(G,F,oldThread,oldMessage);
+ const old=async()=>(await readManagedForum(env,G)).posts.find(p=>p.slot==='poll-2');
+ assert.equal((await tick()).status,'refresh_blocked');assert.equal((await old()).status,'published');assert.equal((await old()).error,'discord_http_404_10003');
+ await readNovelNextLink(db,G,'soyo',1);
+ sqlite.prepare("INSERT INTO community_novel_next_links(guild_id,novel_id,chapter_no,forum_id,thread_id,starter_id,status,message_id,attempts,updated_at) VALUES(?,?,?,?,?,?,'created',?,1,0)").run(G,'soyo',1,F,T,M,footer);
+ sqlite.prepare("INSERT INTO community_novel_layout_receipts(guild_id,novel_id,chapter_no,thread_id,starter_id,footer_id,updated_at) VALUES(?,?,?,?,?,?,0)").run(G,'soyo',1,T,M,footer);
+ now+=301000;error=403;code=50013;
+ for(let k=0;k<8;k++)await tick();
+ assert.equal((await old()).status,'published');assert.equal((await old()).error,'discord_http_403_50013');
+ now+=301000;error=404;code=10003;
+ let result;
+ for(let k=0;k<8;k++){result=await tick();if(result.status==='retired_legacy_poll')break;}
+ assert.equal(result.status,'retired_legacy_poll');
+ const retired=await old();assert.equal(retired.status,'retired');assert.equal(retired.error,'discord_http_404_10003');assert.equal(retired.thread_id,oldThread);assert.equal(retired.message_id,oldMessage);
+ const tries=oldGets;
+ for(let k=0;k<8;k++){now+=301000;assert.equal((await tick()).status,'up_to_date');}
+ assert.equal(oldGets,tries);assert.equal(sent.length,4);assert(!edits.some(x=>x.thread===oldThread));
+ assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[0,1,0]);
+ const home=await managedForumPayload(env,G,'home');assert.ok(home.components.flatMap(r=>r.components).some(c=>c.label==='文末投票'&&c.url.endsWith('/'+T+'/'+footer)));
+ assert.match((await monitor(env)).content,/已退役 1，待处理 0/);
+ // A permanent post with the same HTTP response must still be a visible error.
+ homeMissing=true;sqlite.prepare("UPDATE community_novel_forum_posts SET rendered='stale' WHERE guild_id=? AND forum_id=? AND slot='home'").run(G,F);
+ assert.equal((await tick()).status,'refresh_blocked');
+ const homeState=(await readManagedForum(env,G)).posts.find(p=>p.slot==='home');
+ assert.equal(homeState.status,'published');assert.equal(homeState.error,'discord_http_404_10003');
+});
