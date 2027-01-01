@@ -24,5 +24,6 @@ export function buildManualPlanBrief(raw){
  delete data.optional_self_intro;delete data.manual_editor;delete data.daily_plan;
  if(data.continuity){data.requirements+=' '+CONTINUITY_PLANNER_GUIDANCE;trimContinuityForBudget(data,23700);}
  const hints=[b.editor_directive,b.main_branch_decision?.idea,...(b.approved_proposals||[]).map(p=>p.idea),...(b.canon?.world||[])];
- const fitted=fitGameReference(data,hints,24000);if(!fitted)throw Error('manual_plan_context_budget');return JSON.stringify(fitted);
+ // Reserve room for the one authorized retry's larger token budget.
+ const fitted=fitGameReference(data,hints,23984);if(!fitted)throw Error('manual_plan_context_budget');return JSON.stringify(fitted);
 }
