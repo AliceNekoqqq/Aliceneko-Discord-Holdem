@@ -143,7 +143,7 @@ export async function renderContinuityPanel(env,i,action,arg,h){
   }
   if(action==='long_outline'){
    if(!record)return base('## 全书/卷大纲 · 暂无\n不必一次填完整本书。先设置全书方向和首卷范围，之后可追加未来卷。\n\n参考思路（不是已定剧情）：\n· 全书方向：从失踪趣事切入，逐步揭开虚构系统规则与代价。\n· 首卷：建立群友熟悉的身份与系统反差，保留长期悬念。\n· 篇幅：例如首卷到第12章，可按实际剧情调整。',[
-    row(button(i,'AI 大纲候选','long_candidate',0,1),button(i,'手动新建首卷','long_new',token,2,busy)),
+    row(button(i,'AI 大纲候选','long_candidate',0,1),button(i,'新建首卷','long_new',token,2,busy)),
     row(button(i,'AI 自动化状态','long_auto'),button(i,'返回长篇档案','long_arc'))
    ]);
    const page=pageNum(arg);if(!page||page>record.outline.volumes.length)return base('卷页码已经变化。',[row(button(i,'回到首卷','long_outline',1),button(i,'返回长篇档案','long_arc'))]);
