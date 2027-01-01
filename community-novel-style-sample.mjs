@@ -1,0 +1,78 @@
+// Temporary, explicitly granted style sample. Separate from permanent status monitor.
+// One fixed channel, one bounded Discord history read, no raw IDs/attachments, no DB writes.
+import {recentChannelMessages} from './channel-recent-messages.mjs';
+export const STYLE_SAMPLE_PATH='/internal/novel-style-sample/v1';
+const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
+const MAX_MS=10*60*1000;
+const json=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'}});
+export function styleSampleSigningInput(url,time,scope){return ['novel-style-sample-v1','GET',new URL(url).origin+STYLE_SAMPLE_PATH,time,scope.guild,scope.channel,String(scope.expiresAt)].join('\n');}
+function decode(s){return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));}
+function grant(env,now){
+ try{
+ const v=JSON.parse(env.COMMUNITY_NOVEL_STYLE_SAMPLE_GRANT||'null');
+ if(!v||env.COMMUNITY_NOVEL_ENABLED!=='1'||!snow(v.guild)||v.guild!==env.COMMUNITY_NOVEL_TEST_GUILD_ID||!snow(v.channel)||
+ !Number.isSafeInteger(v.startedAt)||!Number.isSafeInteger(v.expiresAt)||v.startedAt>now||v.expiresAt<=now||v.expiresAt-v.startedAt>MAX_MS||
+ typeof v.publicKey!=='string'||!/^[A-Za-z0-9_-]{80,180}$/.test(v.publicKey))return null;
+ return v;
+ }catch{return null;}
+}
+async function auth(req,v,now){
+ const ts=req.headers.get('X-Style-Sample-Time')||'',sig=req.headers.get('X-Style-Sample-Signature')||'';
+ if(!/^\d{13}$/.test(ts)||Math.abs(Number(ts)-now)>60000||!/^[A-Za-z0-9_-]{86}$/.test(sig))return false;
+ try{
+ const key=await crypto.subtle.importKey('spki',decode(v.publicKey),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+ return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,decode(sig),new TextEncoder().encode(styleSampleSigningInput(req.url,ts,v)));
+ }catch{return false;}
+}
+const clip=(s,n)=>Array.from(s).slice(0,n).join('');
+function sanitized(v,token){
+ let s=String(v??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'').trim();
+ if(token&&s.includes(token))return '';
+ if(/(?:api[ _-]?key|token|password|密码|密钥|验证码|私钥|authorization|bearer)\s*[:：=]/iu.test(s))return '';
+ s=s.replace(/https?:\/\/[^\s<>]+/giu,'[链接]').replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/giu,'[邮箱]').replace(/<[@#][!&]?\d+>/g,'[提及]').replace(/\b\d{7,20}\b/g,'[号码]').replace(/\b[A-Za-z0-9_-]{36,}\b/g,'[长标识]');
+ return s;
+}
+export function selectStyleSample(records,token,limit=32){
+ const member=records.filter(r=>r?.author?.kind==='member').map((r,index)=>{
+  const raw=String(r.content||'').replace(/\n\[附件：[^\n]*\]/g,'');
+  if(!raw||raw.startsWith('[无可读取正文')||raw.startsWith('[附件：'))return null;
+  let content=raw;
+  for(const m of r.mentions||[]){const n=sanitized(m.nick||m.display||m.username,token);if(n)content=content.replace(new RegExp('<@!?'+m.id+'>','g'),'@'+clip(n,64));}
+  const name=sanitized(r.author.nick||r.author.display||r.author.username,token),excerpt=sanitized(content,token);
+  if(!name||!excerpt||name.includes('[邮箱]')||name.includes('[号码]')||name.includes('[长标识]')||name.includes('[链接]'))return null;
+  return {index,name:clip(name,64),excerpt:clip(excerpt,220)};
+ }).filter(Boolean);
+ const hit=member.flatMap((r,i)=>/soyo|苏幽璃|三角洲|服主|系统奖励/iu.test(r.excerpt)?[i]:[]);
+ const selected=new Set();
+ // Prefer relevant turns and adjacent short replies rather than arbitrary old conversations.
+ for(const i of hit.slice(-12).reverse())for(const j of [i,i-1,i+1])if(member[j]&&selected.size<limit)selected.add(j);
+ for(let i=member.length-1;i>=0&&selected.size<limit;i--)selected.add(i);
+ return {relevant:hit.length,records:[...selected].sort((a,b)=>a-b).map(i=>({name:member[i].name,excerpt:member[i].excerpt}))};
+}
+export async function handleStyleSample(request,env,{now=Date.now(),fetcher=fetch}={}){
+ const u=new URL(request.url);if(u.pathname!==STYLE_SAMPLE_PATH)return null;
+ const v=grant(env,now);if(!v)return json({error:'not_found'},404);
+ if(request.method!=='GET')return json({error:'method_not_allowed'},405);
+ if(u.protocol!=='https:'||u.search||u.hash||!await auth(request,v,now))return json({error:'unauthorized'},401);
+ if(!env.CHAT_DB||!env.BOT_TOKEN)return json({error:'context_unconfigured'},503);
+ try{
+ const setting=await env.CHAT_DB.prepare('SELECT enabled FROM ai_channel_memory_config WHERE guild_id=? AND channel_id=?').bind(v.guild,v.channel).first();
+ if(setting?.enabled===0)return json({error:'channel_context_disabled'},403);
+ }catch{return json({error:'context_setting_unavailable'},503);}
+ const api='https://discord.com/api/v10/channels/'+v.channel;
+ let channel;
+ try{
+  const res=await fetcher(api,{method:'GET',headers:{Authorization:'Bot '+env.BOT_TOKEN},redirect:'error',signal:AbortSignal.timeout(8000)});
+  if(!res.ok)return json({error:'channel_unavailable',http:res.status},502);
+  channel=await res.json();
+ }catch{return json({error:'channel_unavailable'},502);}
+ if(channel?.id!==v.channel||channel.guild_id!==v.guild||![0,5].includes(channel.type))return json({error:'scope_mismatch'},403);
+ // Reuse the normal realtime message reader; the synthetic upper snowflake just bounds the latest page.
+ const before=(((BigInt(now)-1420070400000n)<<22n)|4194303n).toString();
+ const expected=api+'/messages?limit=100&before='+before;
+ const safeFetch=async(url,o)=>{if(String(url)!==expected)throw Error('scope_mismatch');return fetcher(expected,{...o,method:'GET',redirect:'error'});};
+ const result=await recentChannelMessages(env,{id:before,guild_id:v.guild,channel_id:v.channel,content:'总结100条'},String(env.DISCORD_APPLICATION_ID||''),safeFetch,true);
+ if(!result.available)return json({error:'history_unavailable'},502);
+ const sample=selectStyleSample(result.records,env.BOT_TOKEN);
+ return json({version:1,scope:'user_granted_single_channel_style',fetched:result.fetched,sampled:sample.records.length,relevant:sample.relevant,truncated:result.truncated,records:sample.records});
+}

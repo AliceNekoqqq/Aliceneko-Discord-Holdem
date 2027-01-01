@@ -1097,3 +1097,17 @@ test('signed Worker archive hallway, private editor approval, public excerpt and
  console.log('signed reader archive UI max D1 requests',maxD1);
  sqlite.close();
 });
+
+test('temporary style sample Worker route is off without an explicit grant, and calls only the granted channel after a valid signature',async t=>{
+ const {STYLE_SAMPLE_PATH,styleSampleSigningInput}=await import('./community-novel-style-sample.mjs');
+ const url='https://test'+STYLE_SAMPLE_PATH,guild='987654321098765432',channel='234567890123456789';
+ const now=Date.now(),keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+ const scope={guild,channel,startedAt:now-1000,expiresAt:now+60000,publicKey:Buffer.from(await crypto.subtle.exportKey('spki',keys.publicKey)).toString('base64url')};
+ const time=String(now),sig=Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,new TextEncoder().encode(styleSampleSigningInput(url,time,scope)))).toString('base64url');
+ const req=()=>new Request(url,{headers:{'X-Style-Sample-Time':time,'X-Style-Sample-Signature':sig}});
+ const env={COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:guild,COMMUNITY_NOVEL_STYLE_SAMPLE_GRANT:JSON.stringify(scope),BOT_TOKEN:'fixture-token',CHAT_DB:{prepare(sql){assert.match(sql,/^SELECT enabled /);return {bind(...a){assert.deepEqual(a,[guild,channel]);return this;},async first(){return null;}}}}};
+ const calls=[];t.mock.method(globalThis,'fetch',async(u,o)=>{calls.push(String(u));assert.equal(o.method,'GET');assert.equal(o.redirect,'error');if(String(u).endsWith('/'+channel))return Response.json({id:channel,guild_id:guild,type:0});assert.match(String(u),new RegExp('/'+channel+'/messages\\?limit=100&before=\\d+$'));return Response.json([]);});
+ assert.equal((await worker.fetch(req(),{},context())).status,404);
+ assert.equal((await worker.fetch(new Request(url),env,context())).status,401);assert.equal(calls.length,0);
+ const r=await worker.fetch(req(),env,context());assert.equal(r.status,200);assert.equal((await r.json()).sampled,0);assert.equal(calls.length,2);
+});
