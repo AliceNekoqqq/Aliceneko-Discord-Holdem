@@ -101,11 +101,13 @@ export async function publishNovelChapter(env,guild,id,number,fetcher=fetch,{inc
  if(!journal||journal.digest!==digest||journal.total!==floors.length||journal.thread_id!==thread||journal.next_index<0||journal.next_index>floors.length)throw Error('novel_floor_progress_mismatch');
  for(let i=journal.next_index;i<floors.length;i++){
   if(!await isCastJobCurrent(db,guild,id,chapter.job_id)){await update('unknown',thread,message,'novel_cast_changed_during_floors');return find();}
-  const content='**正文 · '+(i+1)+'/'+floors.length+'**\n\n'+floors[i];
+  // Public replies contain prose only; progress counters remain private in D1.
+  const content=floors[i];
   const body=JSON.stringify({content,allowed_mentions:{parse:[]}});
   if(content.length>2000||wireBytes(body)>FORUM_JSON_MAX_BYTES)throw Error('novel_floor_payload_budget');
-  let error='network_or_response_unknown',status='unknown';
-  try{
+  let error='network_or_response_unknown',status=content.trim()?'unknown':'accepted';
+  // Discord cannot display whitespace-only messages; the original, including whitespace, is retained in D1.
+  if(content.trim())try{
    const res=await api('/channels/'+thread+'/messages',{method:'POST',body,headers:{'Content-Type':'application/json'}});
    if(res.ok){const sent=await res.json();if(snow(sent.id)&&sent.channel_id===thread){status='accepted';error=null;}}
    else {status=rejected.has(res.status)?'rejected':'unknown';error='discord_http_'+res.status;}
