@@ -662,18 +662,19 @@ test('NPC self-service navigation remains usable when participation closes or th
 });
 
 
-test('live system lobby only shows published prose and actual daily publication progress',async()=>{
+test('live system lobby shows only published chapter links and actual daily publication progress',async()=>{
  const s=await managedSetup(),{env,db,sqlite}=s;
  const now=Date.parse('2026-12-31T12:00:00+08:00');
  const first=await queueNovelChapter(db,G,'soyo');const raw=JSON.stringify({...JSON.parse(make(1)),title:'公开大坝篇',body:'公开正文第一段。'.repeat(300),canon:{summary:'内部伏笔不公开',world:[],cast:[],threads:[]},preview:'未公开的预告标记'});complete(sqlite,first.jobId,raw);await approveNovelChapter(db,G,'soyo',first.jobId,raw);
  const second=await queueNovelChapter(db,G,'soyo');const raw2=JSON.stringify({...JSON.parse(make(2)),title:'秘密第二章'});complete(sqlite,second.jobId,raw2);await approveNovelChapter(db,G,'soyo',second.jobId,raw2);
  await initPublicationSchema(db);sqlite.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?, 'soyo',1,?,'published',?,?,?)").run(G,F,T,M,now);
  const home=await managedForumPayload(env,G,'home',[],now);
- assert.match(home.content,/系统终端/);assert.match(home.content,/当前篇章：第 1 章 · 公开大坝篇/);assert.match(home.content,/今日已公开 1 章 · 手动连载/);assert.match(home.content,/公开正文第一段/);
+ assert.match(home.content,/系统终端/);assert.match(home.content,/最新：第 1 章 · 公开大坝篇/);assert.match(home.content,/今日已公开 1 章 · 手动连载/);assert.doesNotMatch(home.content,/公开正文第一段/);assert.match(home.content,/近期章节/);
  assert(!home.content.includes('秘密第二章'));assert(!home.content.includes('内部伏笔不公开'));assert(!home.content.includes('未公开的预告标记'));
  const context=await novelSystemPublicContext(env,G,now);assert.equal(context.published,1);assert.equal(context.publicPreview,'');assert(!JSON.stringify(context).includes('内部伏笔不公开'));assert(!JSON.stringify(context).includes('秘密第二章'));
  const next=await publicSerialStatus({...env,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1'},G,now,{status:'open',opened_at:now});
  assert.match(next.progress,/今日已公开 1 章 · 计划 3 章/);assert.match(next.schedule,/计划更新 <t:/);assert.match(next.ballot,/最早自动结算 <t:/);assert.match(next.ballot,/管理员可提前结算/);
+ const single={...env,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_DAILY_CHAPTERS:'1'};const singleStatus=await publicSerialStatus(single,G,now,{status:'open',opened_at:now});assert.ok(singleStatus.schedule.includes(String(Math.floor(dailySchedule(single,now+86400000).publishAt/1000))));
  const manual=await publicSerialStatus(env,G,now,{status:'open',opened_at:now});assert.match(manual.ballot,/无固定截止/);
  const tomorrow=await publicSerialStatus(env,G,now+86400000);assert.match(tomorrow.progress,/今日已公开 0 章/);
 });
@@ -1641,4 +1642,24 @@ test('mobile layout upgrades existing compact chapter in place: preview and ball
  assert.match((await handleNovelBranchButton(voteEnv,{...i,message:{id:F}})).data.content,/原始帖子/);
  assert.deepEqual((await readBranchPoll(f.db,G,'soyo',2)).counts,[0,1,0]);
  await runNovelNextLinkTick(f.env,{now:6000,fetcher});assert.deepEqual(patches,[N1,M]);
+});
+
+test('real-D1-shaped batch rejects application wrappers; enabled pinned catalog refreshes published chapter in-place',async()=>{
+ const s=await managedSetup(),{db,sqlite,fetcher,edits,sent}=s;
+ // D1 uses native D1PreparedStatement instances. The permissive old SQLite
+ // mock accidentally accepted a wrapper with only run(), masking the live error.
+ const native=new WeakSet();
+ const strict={prepare(sql){const st=db.prepare(sql);native.add(st);return st;},async batch(items){if(items.some(st=>!native.has(st)))throw Error('D1_ERROR non-native batch statement');return db.batch(items);}};
+ const env={...s.env,CHAT_DB:strict},now=Date.parse('2027-01-01T20:39:00+08:00');
+ await setManagedForum(env,G,true);
+ const tick=()=>runManagedForumTick(env,{now,fetcher});
+ for(let i=0;i<10;i++){const r=await tick();assert.notEqual(r.status,'failed');}
+ const home=(await readManagedForum(env,G)).posts.find(p=>p.slot==='home');
+ assert.equal(home.status,'published');assert.equal((await readManagedForum(env,G)).pinState,'pinned');assert.equal(sent.length,4);
+ const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());await approveNovelChapter(db,G,'soyo',j.jobId,make());
+ await initPublicationSchema(db);sqlite.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?,'soyo',1,?,'published',?,?,?)").run(G,F,T,M,now);
+ assert.equal((await tick()).status,'refreshed');
+ const latest=(await readManagedForum(env,G)).posts.find(p=>p.slot==='home');
+ assert.equal(latest.thread_id,home.thread_id);assert.equal(latest.message_id,home.message_id);assert.equal(latest.error,null);assert.match(latest.rendered,/已公开 1 章/);assert.match(latest.rendered,new RegExp(T));assert.doesNotMatch(latest.rendered,/剧情回顾 · 已公开正文摘录/);assert.equal(sent.length,4);
+ assert.equal(edits.at(-1).thread,home.thread_id);
 });
