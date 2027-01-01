@@ -131,6 +131,7 @@ test('exact persisted draft and candidate must match; stale auto opt-in revision
  const f=await makeFixture();await f.enable();const a=await f.queue();f.draft(a,initial());
  assert.equal((await f.tick()).status,'outline_candidate');
  f.draft(a,appended());await assert.rejects(f.confirm(a),/candidate_changed/);
+ f.draft(a,initial(),'unknown','network_result_unknown_may_be_billed');await assert.rejects(f.confirm(a),/candidate_changed/);
  f.draft(a,initial());
  await setOutlineAutomation(f.db,g,n,{enabled:false,editorApproved:true,expectedRevision:1,expectedChapter:1});
  await assert.rejects(f.confirm(a),/context_changed/);assert.equal(await readApprovedOutline(f.db,g,n),null);
@@ -161,4 +162,13 @@ test('pausing continuity tracking disables automation guard without changing the
  f.sql.prepare("UPDATE community_novel_continuity_settings SET enabled=0,revision=revision+1 WHERE guild_id=?").run(g);
  assert.equal((await f.tick()).status,'outline_disabled');assert.equal(f.canChapter(2),true);
  assert.equal((await readApprovedOutline(f.db,g,n)).revision,1);
+});
+
+test('a human-approved outline already based on current chapter does not trigger redundant generation',async()=>{
+ const f=await makeFixture();
+ await saveApprovedOutline(f.db,g,n,initial(),{editorApproved:true,expectedRevision:0,expectedChapter:1,expectedCastVersion:0,blockDaily:true});
+ await f.enable();
+ assert.equal((await f.tick()).status,'outline_ready');
+ assert.equal(f.canChapter(1),true);
+ assert.equal(f.sql.prepare("SELECT COUNT(*) c FROM ai_writing_jobs").get().c,0);
 });
