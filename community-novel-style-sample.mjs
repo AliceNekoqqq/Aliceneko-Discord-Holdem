@@ -1,12 +1,14 @@
 // Temporary, explicitly granted style sample. Separate from permanent status monitor.
-// One fixed channel, one bounded Discord history read (up to five pages only for an exact signed username), no raw IDs/attachments, no DB writes.
+// One fixed channel, one bounded Discord history read (up to fifteen pages only for an exact signed older-author window), no raw IDs/attachments, no DB writes.
 import {recentChannelMessages} from './channel-recent-messages.mjs';
 export const STYLE_SAMPLE_PATH='/internal/novel-style-sample/v1';
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
 const MAX_MS=10*60*1000;
 const validUsername=v=>typeof v==='string'&&/^[a-z0-9._]{2,32}$/.test(v);
+const OLDER_WINDOW='older_500_to_1500';
+const validOlderWindow=(v,now)=>v.targetUsername!==undefined&&v.targetWindow===OLDER_WINDOW&&Number.isSafeInteger(v.historyBeforeAt)&&v.historyBeforeAt<=now&&v.historyBeforeAt>=now-7*24*60*60*1000;
 const json=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'}});
-export function styleSampleSigningInput(url,time,scope){return ['novel-style-sample-v1','GET',new URL(url).origin+STYLE_SAMPLE_PATH,time,scope.guild,scope.channel,String(scope.expiresAt),...(scope.targetUsername===undefined?[]:['target_username',scope.targetUsername])].join('\n');}
+export function styleSampleSigningInput(url,time,scope){return ['novel-style-sample-v1','GET',new URL(url).origin+STYLE_SAMPLE_PATH,time,scope.guild,scope.channel,String(scope.expiresAt),...(scope.targetUsername===undefined?[]:['target_username',scope.targetUsername]),...(scope.targetWindow===undefined?[]:['target_window',scope.targetWindow,String(scope.historyBeforeAt)])].join('\n');}
 function decode(s){return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));}
 function grant(env,now){
  try{
@@ -14,7 +16,8 @@ function grant(env,now){
  if(!v||env.COMMUNITY_NOVEL_ENABLED!=='1'||!snow(v.guild)||v.guild!==env.COMMUNITY_NOVEL_TEST_GUILD_ID||!snow(v.channel)||
  !Number.isSafeInteger(v.startedAt)||!Number.isSafeInteger(v.expiresAt)||v.startedAt>now||v.expiresAt<=now||v.expiresAt-v.startedAt>MAX_MS||
  typeof v.publicKey!=='string'||!/^[A-Za-z0-9_-]{80,180}$/.test(v.publicKey)||
- (v.targetUsername!==undefined&&!validUsername(v.targetUsername)))return null;
+ (v.targetUsername!==undefined&&!validUsername(v.targetUsername))||
+ ((v.targetWindow!==undefined||v.historyBeforeAt!==undefined)&&!validOlderWindow(v,now)))return null;
  return v;
  }catch{return null;}
 }
@@ -84,12 +87,13 @@ export async function handleStyleSample(request,env,{now=Date.now(),fetcher=fetc
  // The user explicitly granted the globally unique channel ID. Use the same message GET
  // as normal bot context (rather than a second metadata request that may fail independently).
  // Every returned message must explicitly identify that channel; reject an inconsistent batch.
- const before=(((BigInt(now)-1420070400000n)<<22n)|4194303n).toString();
+ const older=v.targetWindow===OLDER_WINDOW;
+ const before=(((BigInt(older?v.historyBeforeAt:now)-1420070400000n)<<22n)|4194303n).toString();
  const targeted=v.targetUsername!==undefined;
  let cursor=before,calls=0,expected=api+'/messages?limit=100&before='+cursor;
  let outcome={error:'history_unavailable'};
  const safeFetch=async(url,o)=>{
-  if(String(url)!==expected||++calls>(targeted?5:1)){outcome={error:'scope_mismatch'};throw Error('scope_mismatch');}
+  if(String(url)!==expected||++calls>(older?15:targeted?5:1)){outcome={error:'scope_mismatch'};throw Error('scope_mismatch');}
   let response;try{response=await fetcher(expected,{...o,method:'GET',redirect:'manual'});}catch(e){outcome={error:'history_unavailable',kind:e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'network'};throw e;}
   if(!response.ok){outcome={error:'history_unavailable',http:response.status};return response;}
   let rows;try{rows=await response.json();}catch{outcome={error:'invalid_history'};throw Error('invalid_history');}
@@ -101,6 +105,37 @@ export async function handleStyleSample(request,env,{now=Date.now(),fetcher=fetc
   }
   return Response.json(rows);
  };
+ // The older window is a separate, signed, bounded one-off request. Skip the first 500
+ // without retaining their text. From subsequent pages keep only the exact author's lean records.
+ if(older){
+  let skipped=0,fetched=0,partial=false,exhausted=false;
+  const records=[],start=Date.now();
+  for(let page=0;page<15;page++){
+   if(Date.now()-start>20000){partial=true;break;}
+   let batch;
+   try{
+    const r=await safeFetch(expected,{headers:{Authorization:'Bot '+env.BOT_TOKEN},signal:AbortSignal.timeout(3000)});
+    if(!r.ok)throw Error('history_unavailable');
+    batch=await r.json();
+   }catch{
+    if(outcome.error==='scope_mismatch')return json(outcome,403);
+    if(!fetched)return json(outcome,502);
+    partial=true;break;
+   }
+   if(page<5)skipped+=batch.length;
+   else{
+    fetched+=batch.length;
+    for(const row of batch){
+     if(!snow(row.author?.id)||row.author.bot||typeof row.author.username!=='string'||row.author.username.toLowerCase()!==v.targetUsername)continue;
+     records.push({author:{kind:'member',id:row.author.id,username:v.targetUsername},content:String(row.content||'').slice(0,1200)});
+    }
+   }
+   if(batch.length<100){exhausted=true;break;}
+  }
+  const sample=selectTargetStyleSample(records.reverse(),v.targetUsername,env.BOT_TOKEN,40);
+  if(sample.ambiguous)return json({error:'ambiguous_username'},409);
+  return json({version:1,scope:'user_granted_single_channel_exact_author_older_window',skipped,fetched,sampled:sample.records.length,matched:sample.matched,relevant:sample.relevant,truncated:partial,exhausted,records:sample.records});
+ }
  const result=await recentChannelMessages(env,{id:before,guild_id:v.guild,channel_id:v.channel,content:targeted?'总结500条':'总结100条'},String(env.DISCORD_APPLICATION_ID||''),safeFetch,true);
  if(outcome.error==='scope_mismatch'||!result.available)return json(outcome,outcome.error==='scope_mismatch'?403:502);
  if(targeted){
@@ -111,4 +146,5 @@ export async function handleStyleSample(request,env,{now=Date.now(),fetcher=fetc
  const sample=selectStyleSample(result.records,env.BOT_TOKEN);
  return json({version:1,scope:'user_granted_single_channel_style',fetched:result.fetched,sampled:sample.records.length,relevant:sample.relevant,truncated:result.truncated,records:sample.records});
 }
+
 
