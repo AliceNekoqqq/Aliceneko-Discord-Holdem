@@ -1,5 +1,6 @@
 // Community novel phase 1. No Discord routes or automatic publishing yet.
 // Trusted callers must enforce guild membership and editor authorization.
+import {parseNovelJson} from './community-novel-writer-response.mjs';
 import {WRITING_SCHEMA,CHAPTER_TOKENS} from './gemini-writing-jobs.mjs';
 import {initProposalSchema,listNovelProposals} from './community-novel-proposals.mjs';
 import {initCastSchema,readCastSnapshot,isCastJobCurrent} from './community-novel-cast.mjs';
@@ -47,7 +48,7 @@ export function normalizeRewardEvents(v){
  return v.map(x=>{if(!x||!REWARD_KINDS.includes(x.kind))throw Error('invalid_reward_kind');return {kind:x.kind,name:bounded(x.name,80,'reward_name'),detail:bounded(x.detail,180,'reward_detail')};});
 }
 export function parseChapter(raw,{continuity=false,excluded=[]}={}){
- let value;try{value=JSON.parse(raw);}catch{throw Error('invalid_chapter_json');}
+ let value;try{value=parseNovelJson(raw);}catch{throw Error('invalid_chapter_json');}
  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('invalid_chapter_json');
  if(!Number.isSafeInteger(value.chapter)||value.chapter<1)throw Error('invalid_chapter_number');
  const p={chapter:value.chapter,title:bounded(value.title,100,'title'),body:bounded(value.body,20000,'body',2000),canon:normalizeCanon(value.canon),preview:bounded(value.preview,500,'preview'),reward_events:normalizeRewardEvents(value.reward_events),branch_options:normalizeBranchOptions(value.branch_options)};
@@ -130,15 +131,21 @@ export async function readNovelDraft(db,guild,id){
  if(!j)throw Error('novel_job_missing');
  return {jobId:j.id,status:j.status,error:j.error,raw:j.draft,chapterNo:w.chapter_no+1};
 }
-// A length-marked job may already have returned a complete JSON object. An editor may restore it to draft, never approve it automatically.
-export async function recoverCompleteNovelDraft(db,guild,id,jobId){
- await initNovelSchema(db);identifier(jobId);const w=await getWork(db,guild,id);
+// A length-marked job may already have returned a complete JSON object. Recovery restores a draft only; it never approves or publishes it.
+// Automated stages are stricter than explicit legacy recovery and accept only a known length error and matching persisted writer task.
+export async function recoverCompleteNovelDraft(db,guild,id,jobId,{automatic=false}={}){
+ // A live manual/daily workflow already has initialized tables; do not repeat DDL on its tick.
+ if(!automatic)await initNovelSchema(db);identifier(jobId);const w=await getWork(db,guild,id);
  if(!w||w.pending_job!==jobId)return false;
- const j=await db.prepare('SELECT id,status,draft,brief FROM ai_writing_jobs WHERE id=?').bind(jobId).first();
- if(j?.status!=='needs_revision')return false;
- let p;try{p=parseChapter(j.draft,{continuity:hasContinuityMarker(j.brief)});}catch{return false;}
+ const j=await db.prepare('SELECT id,status,draft,brief,error FROM ai_writing_jobs WHERE id=?').bind(jobId).first();
+ if(j?.status!=='needs_revision'||(automatic&&j.error!=='output_length_limit'))return false;
+ let p;try{
+  const brief=automatic?JSON.parse(j.brief):{};
+  if(automatic&&(id!=='soyo'||!jobId.startsWith('novel-')||brief.purpose!=='群友共创连载：只写下一章，不发布。'||brief.target!==w.chapter_no+1))return false;
+  p=parseChapter(j.draft,{continuity:hasContinuityMarker(j.brief),excluded:automatic?(brief.excluded_aliases||[]):[]});
+ }catch{return false;}
  if(p.chapter!==w.chapter_no+1||!await isCastJobCurrent(db,guild,id,jobId))return false;
- const r=await db.prepare("UPDATE ai_writing_jobs SET status='draft',error='',updated_at=? WHERE id=? AND status='needs_revision' AND draft=? AND EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=?) AND EXISTS(SELECT 1 FROM community_novel_cast_jobs WHERE job_id=? AND guild_id=? AND novel_id=? AND version=COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0))").bind(Date.now(),jobId,j.draft,guild,id,w.chapter_no,jobId,jobId,guild,id,guild,id).run();
+ const r=await db.prepare("UPDATE ai_writing_jobs SET status='draft',error='',updated_at=? WHERE id=? AND status='needs_revision' AND draft=? AND error=? AND brief=? AND EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=?) AND EXISTS(SELECT 1 FROM community_novel_cast_jobs WHERE job_id=? AND guild_id=? AND novel_id=? AND version=COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0))").bind(Date.now(),jobId,j.draft,j.error,j.brief,guild,id,w.chapter_no,jobId,jobId,guild,id,guild,id).run();
  return r.meta?.changes===1;
 }
 // Only persisted writer briefs can enable the extra metadata; legacy Work-recovered drafts remain valid.
