@@ -90,6 +90,7 @@ export async function scopedOutlineRole(env,jobId,brief,{model}={}){
   return !!await isCurrent(db,g,n,row,brief,provider);
  }catch{return false;}
 }
+const eligibleJob=j=>j?.status==='draft'&&(j.error===undefined||j.error==='')||j?.status==='needs_revision'&&j.error==='output_length_limit';
 const FAILURE=new Set(['outline_context_changed','outline_invalid_response','outline_job_missing','outline_provider_blocked','outline_provider_unknown','outline_not_configured']);
 export async function failOutlineAttempt(db,g,n,{basisChapter,jobId,reason}={}){
  scope(g,n);if(!isInt(basisChapter)||typeof jobId!=='string'||!FAILURE.has(reason))throw Error('invalid_outline_failure');
@@ -105,7 +106,7 @@ export async function finishOutlineAttempt(db,g,n,{basisChapter,jobId,model}={})
  if(!j)return fail('outline_job_missing');
  if(j.status==='queued'||j.status==='requesting')return row;
  if(j.status==='unknown')return fail('outline_provider_unknown');
- if(!['draft','needs_revision'].includes(j.status)||j.status==='needs_revision'&&j.error!=='output_length_limit')return fail('outline_provider_blocked');
+ if(!eligibleJob(j))return fail('outline_provider_blocked');
  let brief,classified;try{
   brief=JSON.parse(j.brief);
   if(!await isCurrent(db,g,n,row,brief,provider))return fail('outline_context_changed');
@@ -126,7 +127,7 @@ export async function commitOutlineAttempt(db,g,n,{basisChapter,jobId,editorAppr
  scope(g,n);const provider=model||await MODELS(),row=await readOutlineAttempt(db,g,n,{basisChapter});
  if(!row||row.job_id!==jobId)throw Error('outline_attempt_missing');if(row.status==='committed')return row;
  if(row.status!=='ready_auto'&&!(row.status==='candidate'&&editorApproved===true))throw Error('outline_editor_confirmation_required');
- const job=await readAttemptJob(db,g,n,row);if(!job)throw Error('outline_attempt_missing');
+ const job=await readAttemptJob(db,g,n,row);if(!job)throw Error('outline_attempt_missing');if(!eligibleJob(job))throw Error('outline_candidate_changed');
  const brief=JSON.parse(job.brief);
  if(!await isCurrent(db,g,n,row,brief,provider))throw Error('outline_context_changed');
  const excluded=await provider.readOutlineExcludedAliases(db,g,n,{authorizedGuild:g}),before=await readApprovedOutline(db,g,n);
