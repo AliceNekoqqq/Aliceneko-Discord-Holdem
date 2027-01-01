@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {handleStyleSample,STYLE_SAMPLE_PATH,styleSampleSigningInput,selectStyleSample} from './community-novel-style-sample.mjs';
+import {handleStyleSample,STYLE_SAMPLE_PATH,styleSampleSigningInput,selectStyleSample,selectTargetStyleSample} from './community-novel-style-sample.mjs';
 const now=1800000000000,g='123456789012345678',c='234567890123456789',other='234567890123456780',origin='https://fixture.test';
 const enc=x=>Buffer.from(x).toString('base64url');
-async function fixture(){
+async function fixture(targetUsername){
  const keys=await webcrypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
- const scope={guild:g,channel:c,startedAt:now-1000,expiresAt:now+60000,publicKey:enc(await webcrypto.subtle.exportKey('spki',keys.publicKey))};
+ const scope={guild:g,channel:c,startedAt:now-1000,expiresAt:now+60000,publicKey:enc(await webcrypto.subtle.exportKey('spki',keys.publicKey)),...(targetUsername===undefined?{}:{targetUsername})};
  const calls=[],writes=[];
  const env={COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:g,COMMUNITY_NOVEL_STYLE_SAMPLE_GRANT:JSON.stringify(scope),BOT_TOKEN:'fake-private-token',CHAT_DB:{prepare(sql){assert.match(sql,/^SELECT enabled FROM ai_channel_memory_config/);return {bind(...a){assert.deepEqual(a,[g,c]);return this;},async first(){return null;}}}}};
  async function req({time=now,path=STYLE_SAMPLE_PATH,method='GET',query='',sign=true,signatureScope=scope}={}){
@@ -50,4 +50,52 @@ test('channel context disabled blocks reading; inconsistent history is refused b
 test('style selector caps output and retains latest relevant neighboring turns',()=>{
  const rows=Array.from({length:100},(_,i)=>({author:{kind:'member',nick:'测试'+i},content:i===20?'soyo 失踪':('普通聊天 '+i)}));
  const sample=selectStyleSample(rows,'fake',32);assert.equal(sample.records.length,32);assert.ok(sample.records.some(r=>r.name==='测试20'));assert.ok(sample.records.some(r=>r.name==='测试19'));assert.ok(sample.records.some(r=>r.name==='测试99'));
+});
+
+
+test('targeted grant is bound to the exact username and pages only the same channel, returning only target authors',async()=>{
+ const target='fixture.username',f=await fixture(target);
+ const base=(((BigInt(now)-1420070400000n)<<22n)|4194303n);
+ let calls=0;
+ const row=(i,username,content,author='345678901234567890',bot=false)=>({id:String(base-BigInt(i+1)),channel_id:c,guild_id:g,author:{id:author,username,global_name:'Same display alias',bot},content,attachments:[]});
+ const fetcher=async(url,o)=>{
+  const page=calls++;assert.ok(page<5);assert.equal(o.method,'GET');assert.equal(o.redirect,'manual');
+  assert.equal(String(url),'https://discord.com/api/v10/channels/'+c+'/messages?limit=100&before='+String(base-BigInt(page*100)));
+  return Response.json(Array.from({length:100},(_,j)=>{
+   const i=page*100+j;
+   if(i===20)return row(i,target,'SOYO 还在打三角洲');
+   if(i===220)return row(i,target,'第二条 <@456789012345678901> https://example.test/x');
+   if(i===321)return row(i,target,'密码：secret');
+   if(i===444)return row(i,target,'机器人不应读取','345678901234567891',true);
+   return row(i,'different.user','Other author text '+i,'345678901234567892');
+  }));
+ };
+ const result=await handleStyleSample(await f.req(),f.env,{now,fetcher});
+ assert.equal(result.status,200);const j=await result.json();assert.equal(calls,5);assert.equal(j.fetched,500);assert.equal(j.matched,3);assert.equal(j.sampled,2);assert.equal(j.relevant,1);
+ assert.deepEqual(j.records.map(r=>r.excerpt),['第二条 [提及] [链接]','SOYO 还在打三角洲']);
+ const raw=JSON.stringify(j);for(const s of ['Other author','secret','机器人','example.test','345678901234567890','Same display alias'])assert(!raw.includes(s));
+ const denied=await handleStyleSample(await f.req({signatureScope:{...f.scope,targetUsername:'different.user'}}),f.env,{now,fetcher:()=>assert.fail('wrong signed scope')});
+ assert.equal(denied.status,401);
+ const invalid=await handleStyleSample(await f.req(),{...f.env,COMMUNITY_NOVEL_STYLE_SAMPLE_GRANT:JSON.stringify({...f.scope,targetUsername:'@fixture'})},{now,fetcher:()=>assert.fail('invalid grant')});
+ assert.equal(invalid.status,404);
+});
+test('target selector never uses display name, quoted mention or other account; ambiguous match returns nothing',()=>{
+ const target='fixture.username';
+ const records=[
+  {author:{id:'1',kind:'member',username:'other.user',display:target},content:'Other text'},
+  {author:{id:'2',kind:'member',username:target,display:'Unknown'},content:'actual content'},
+  {author:{id:'3',kind:'member',username:'other.user'},content:'@fixture.username: fabricated'}
+ ];
+ assert.deepEqual(selectTargetStyleSample(records,target,'token').records,[{excerpt:'actual content'}]);
+ records.push({author:{id:'4',kind:'member',username:target},content:'wrong identity'});
+ assert.equal(selectTargetStyleSample(records,target,'token').ambiguous,true);
+ assert.deepEqual(selectTargetStyleSample(records,target,'token').records,[]);
+});
+test('target paging fails closed if a later page crosses scope or repeats a cursor',async()=>{
+ for(const kind of ['channel','cursor']){
+  const f=await fixture('fixture.username'),base=(((BigInt(now)-1420070400000n)<<22n)|4194303n);let calls=0;
+  const row=(i,channel=c)=>({id:String(base-BigInt(i+1)),channel_id:channel,guild_id:g,author:{id:'345678901234567890',username:'fixture.username'},content:'only target',attachments:[]});
+  const result=await handleStyleSample(await f.req(),f.env,{now,fetcher:async()=>{calls++;return calls===1?Response.json(Array.from({length:100},(_,i)=>row(i))):Response.json([kind==='channel'?row(101,other):row(0)]);}});
+  assert.equal(calls,2);assert.equal(result.status,403);assert.deepEqual(await result.json(),{error:'scope_mismatch'});
+ }
 });
