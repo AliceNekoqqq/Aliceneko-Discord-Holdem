@@ -7,6 +7,7 @@ import {dailySchedule,initDailySchema} from './community-novel-daily.mjs';
 import {styleNovelSurface} from './community-novel-appearance.mjs';
 import {readNovelNextLink} from './community-novel-next-link.mjs';
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
+export const retiredLegacyPoll=p=>/^poll-\d{1,6}$/.test(p.slot)&&p.status==='retired';
 const fixed=[['home','小说大厅 · 连载总目录','小说大厅'],['cast','群友参演登记处','人物档案'],['proposals','群友提案委员会','群友提案'],['rewards','SOYO的系统奖励图鉴','系统图鉴']];
 const tags=['小说大厅','小说正文','剧情投票','群友提案','人物档案','系统图鉴'];
 const schema=[
@@ -108,7 +109,7 @@ async function publishedPoll(env,g,chapter){
  const footer=await readNovelNextLink(db,g,'soyo',chapter-1);
  const receipt=footer&&await db.prepare('SELECT footer_id FROM community_novel_layout_receipts WHERE guild_id=? AND novel_id=? AND chapter_no=? AND thread_id=? AND starter_id=? AND footer_id=?').bind(g,'soyo',chapter-1,source.thread_id,source.message_id,footer.message_id||'').first();
  const footerUrl=receipt&&footer.forum_id===env.COMMUNITY_NOVEL_FORUM_ID&&footer.thread_id===source.thread_id&&footer.starter_id===source.message_id&&snow(footer.message_id)?link(g,source.thread_id)+'/'+footer.message_id:null;
- return {p,c,source,footerUrl};
+ return {p,c,source,footerUrl,footerStatus:footer?.status};
 }
 // Discord timestamps render in each reader's local timezone and count down client-side.
 const stamp=(ms,style='R')=>'<t:'+Math.floor(ms/1000)+':'+style+'>';
@@ -232,7 +233,26 @@ async function maintainForum(env,g,f,db,now,fetcher){
    if(old){
     // Only edit the registered starter message in the registered thread. Never create a replacement on 404.
     let thread,t;
-    try{thread=await api('/channels/'+old.thread_id);if(!thread.ok)return await refreshBlocked(slot,await fail(thread));t=await thread.json();}
+    try{
+      thread=await api('/channels/'+old.thread_id);
+      if(!thread.ok){
+       const error=await fail(thread);
+       // Retire only a legacy poll with an explicit Unknown Channel response and
+       // a verified replacement footer. Keep the registry and error for audit;
+       // never recreate a missing legacy thread or touch its underlying ballot.
+       const pollSlot=/^poll-(\d{1,6})$/.exec(slot);
+       if(error==='discord_http_404_10003'&&pollSlot){
+        const replacement=await publishedPoll(env,g,Number(pollSlot[1]));
+        if(replacement?.footerUrl&&replacement.footerStatus==='created'){
+         const retired=await db.prepare("UPDATE community_novel_forum_posts SET status='retired',error=?,updated_at=? WHERE guild_id=? AND forum_id=? AND slot=? AND status='published' AND thread_id=? AND message_id=?").bind(error,now,g,f,slot,old.thread_id,old.message_id).run();
+         if(retired.meta?.changes===1)return {status:'retired_legacy_poll',slot};
+         return {status:'claimed_elsewhere',slot};
+        }
+       }
+       return await refreshBlocked(slot,error);
+      }
+      t=await thread.json();
+     }
     catch{return await refreshBlocked(slot,'network_or_response_unknown');}
     if(t.id!==old.thread_id||t.parent_id!==f||t.guild_id!==g)return await refreshBlocked(slot,'novel_forum_thread_mismatch');
     if(t.thread_metadata?.locked)return await refreshBlocked(slot,'thread_locked');
@@ -266,7 +286,7 @@ async function maintainForum(env,g,f,db,now,fetcher){
     const r=await api('/channels/'+home.thread_id,'PATCH',{flags:Number(t.flags||0)|2,...(t.thread_metadata?.archived?{archived:false}:{})});if(!r.ok)return {status:'pin_blocked',error:await fail(r)};}
    await db.prepare("UPDATE community_novel_forum_settings SET pin_state='pinned' WHERE guild_id=? AND forum_id=?").bind(g,f).run();return {status:'pinned'};
   }
-  const blocked=posts.filter(p=>p.status!=='published'||p.error).map(p=>p.slot);
+  const blocked=posts.filter(p=>!retiredLegacyPoll(p)&&(p.status!=='published'||p.error)).map(p=>p.slot);
   return {status:blocked.length?'pending_attention':'up_to_date',blocked};
 }
 // Public entry points are verified against the exact registered message and guild.
