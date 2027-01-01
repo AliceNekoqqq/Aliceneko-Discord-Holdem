@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createNovel,queueNovelChapter,approveNovelChapter,readNovelChapter} from './community-novel.mjs';
 import {setContinuitySetting,readForeshadowingLedger} from './community-novel-continuity.mjs';
 import {BACKFILL_PURPOSE,BACKFILL_TOKENS,prepareHistoricalBackfill,stageHistoricalBackfill,confirmHistoricalBackfill,cancelHistoricalBackfill,runHistoricalBackfillTick,readHistoricalBackfillStatus,scopedHistoricalBackfillRole,confirmHistoricalBackfillAttempt,rejectHistoricalBackfillAttempt} from './community-novel-continuity-backfill.mjs';
-const G='1554411807978819615',N='soyo',E='1569719901160214549';
+const G='900000000000000001',N='soyo',E='900000000000000002';
 function dbFixture(){
  const sqlite=new DatabaseSync(':memory:');
  const db={prepare(sql){let args=[];return {bind(...a){args=a;return this;},async first(){return sqlite.prepare(sql).get(...args)||null;},async all(){return {results:sqlite.prepare(sql).all(...args)};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}};}};},async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const x of statements)results.push(await x.run());sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
@@ -17,12 +17,12 @@ async function fixture({ending,prefix='',cameos=[],enabled=true,tracked=false}={
  const {db,sqlite}=dbFixture();await createNovel(db,G,N);
  const w=sqlite.prepare('SELECT bible FROM community_novels WHERE guild_id=? AND id=?').get(G,N),bible=JSON.parse(w.bible);if(cameos.length)bible.group_chat_cameos=cameos;sqlite.prepare('UPDATE community_novels SET bible=? WHERE guild_id=? AND id=?').run(JSON.stringify(bible),G,N);
  sqlite.exec("CREATE TABLE IF NOT EXISTS community_novel_outline_automation(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),revision INTEGER NOT NULL CHECK(revision>0),PRIMARY KEY(guild_id,novel_id)); CREATE TABLE IF NOT EXISTS community_novel_outline_attempts(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,basis_chapter INTEGER NOT NULL CHECK(basis_chapter>=0),job_id TEXT NOT NULL UNIQUE,mode TEXT NOT NULL CHECK(mode IN ('initial','revise','extend')),expected_revision INTEGER NOT NULL,cast_version INTEGER NOT NULL,tracking_revision INTEGER NOT NULL,automation_revision INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('running','candidate','ready_auto','unchanged','committed','failed','rejected')),outline_json TEXT,reason TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(guild_id,novel_id,basis_chapter));");
- sqlite.prepare("INSERT INTO community_novel_outline_automation(guild_id,novel_id,enabled,revision) VALUES (?,?,?,1) ON CONFLICT(guild_id,novel_id) DO UPDATE SET enabled=excluded.enabled,revision=1").run(G,N,Number(enabled));
  if(tracked)await setContinuitySetting(db,G,N,{enabled:true,editorApproved:true,expectedRevision:0,expectedChapter:0});
  const job=await queueNovelChapter(db,G,N),b=body(ending,prefix),raw=rawChapter(b,1,tracked?[{op:'introduce',label:'封存箱',question:'封存箱里是什么？',evidence:'封存箱仍未开启，内容未知。'}]:undefined);
  sqlite.prepare("UPDATE ai_writing_jobs SET status='draft',draft=? WHERE id=?").run(raw,job.jobId);
  await approveNovelChapter(db,G,N,job.jobId,raw);
  if(!tracked)await setContinuitySetting(db,G,N,{enabled:true,editorApproved:true,expectedRevision:0,expectedChapter:1});
+ sqlite.prepare("INSERT INTO community_novel_outline_automation(guild_id,novel_id,enabled,revision) VALUES (?,?,?,1) ON CONFLICT(guild_id,novel_id) DO UPDATE SET enabled=excluded.enabled,revision=1").run(G,N,Number(enabled));
  const env={CHAT_DB:db,COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,GEMINI_WRITER_API_KEY:'fake-key',GEMINI_WRITER_BASE_URL:'https://example.test'};
  return {db,sqlite,env,source:job.jobId,b};
 }
@@ -60,6 +60,8 @@ test('atomic queued job scoped preflight, explicit literal question commits once
  assert.equal((await runHistoricalBackfillTick(f.env)).count,1);
  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM ai_writing_jobs WHERE id LIKE 'novel-backfill-%'").get().n,1);
  assert.equal((await readHistoricalBackfillStatus(f.db,G,N)).blocking,false);
+ // Isolate writer-memory proof from the separate outline gate; pause automation in fixture only.
+ f.sqlite.prepare('UPDATE community_novel_outline_automation SET enabled=0 WHERE guild_id=? AND novel_id=?').run(G,N);
  const next=await queueNovelChapter(f.db,G,N),b=JSON.parse(f.sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(next.jobId).brief);assert.equal(b.continuity.ledger[0].label,'封存箱');
 });
 test('late explicitly undisclosed clue with neutral question may auto-insert but ambiguous question needs editor',async()=>{
@@ -124,7 +126,9 @@ test('pending writer and outline attempt prevent new queue, stale approval has n
  const f=await fixture();f.sqlite.prepare("INSERT INTO community_novel_outline_attempts(guild_id,novel_id,basis_chapter,job_id,mode,expected_revision,cast_version,tracking_revision,automation_revision,status,created_at,updated_at) VALUES(?,?,1,'outline-fixture','initial',0,0,1,1,'running',0,0)").run(G,N);
  assert.equal((await runHistoricalBackfillTick(f.env)).status,'busy');f.sqlite.prepare('DELETE FROM community_novel_outline_attempts').run();
  const p=await prepareHistoricalBackfill(f.db,G,N),stage=await stageHistoricalBackfill(f.db,G,N,E,{snapshot:p.snapshot,raw:proposal(events())});
+ f.sqlite.prepare('UPDATE community_novel_outline_automation SET enabled=0 WHERE guild_id=? AND novel_id=?').run(G,N);
  await queueNovelChapter(f.db,G,N);
+ f.sqlite.prepare('UPDATE community_novel_outline_automation SET enabled=1 WHERE guild_id=? AND novel_id=?').run(G,N);
  assert.equal((await runHistoricalBackfillTick(f.env)).status,'busy');
  await assert.rejects(confirmHistoricalBackfill(f.db,G,N,E,stage.token,{editorApproved:true}),/busy/);
  assert.equal((await ledger(f)).rows.length,0);
