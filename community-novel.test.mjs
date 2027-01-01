@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards,promptNovelBible} from './community-novel.mjs';
 import {canUseNovel,canParticipateNovel,handleNovelCommand,handleNovelBranchButton,readNovelReviewSnapshot,readNovelReviewPage} from './community-novel-ui.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
-import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema} from './community-novel-forum.mjs';
+import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema,FORUM_JSON_MAX_BYTES,splitPublishedText} from './community-novel-forum.mjs';
 import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} from './community-novel-cast.mjs';
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
@@ -13,7 +13,7 @@ import {writingSkill,SOYO_WRITING_SKILL,SOYO_AUDIENCE,SOYO_IDENTITY_FACT,SOYO_SE
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
 import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction,isNovelReviewClick,respondNovelReviewClick,respondNovelReviewSlash} from './community-novel-panel.mjs';
-import {readerChapters,readerRewards} from './community-novel-reader.mjs';
+import {readerChapters,readerRewards,readPublishedChapterPage} from './community-novel-reader.mjs';
 import {novelSystemScope,novelSystemPublicContext,novelSystemInput,novelSystemReply} from './community-novel-system-chat.mjs';
 import {readForumProgress,mergeForumTags,setManagedForum,readManagedForum,runManagedForumTick,managedForumPayload as rawManagedForumPayload,resetManagedForumRejected,publicSerialStatus} from './community-novel-managed-forum.mjs';
 import {retrieveNovelMemory,memoryTerms} from './community-novel-memory.mjs';
@@ -164,10 +164,11 @@ test('uncertain forum write is locked and a verified rejection can be explicitly
  ({env}=await forumSetup());const rejected=async(url,o)=>!o.method?Response.json({id:F,guild_id:G,type:15}):new Response('',{status:403});
  assert.equal((await publishNovelChapter(env,G,'soyo',1,rejected)).status,'rejected');assert.equal(await resetRejectedPublication(env,G,'soyo',1),true);
 });
-test('forum validates channel type and required tag before any write; oversized chapters keep full attachment',async()=>{
+test('forum validates channel type and required tag before any write; oversized chapters use compact JSON reader',async()=>{
  const {env}=await forumSetup();let calls=0;const fake=async()=>{calls++;return Response.json({id:F,guild_id:G,type:15,flags:16});};
  await assert.rejects(publishNovelChapter(env,G,'soyo',1,fake),/tag_required/);assert.equal(calls,1);
- const body='长'.repeat(7000);const payload=forumPayload({chapter_no:1,title:'测试',body});assert.equal(await payload.body.get('files[0]').text(),'# 第001章 · 测试\n\n'+body);
+ const body='长'.repeat(7000);const payload=forumPayload({chapter_no:1,title:'测试',body});const msg=JSON.parse(payload.body).message;assert.equal(payload.headers['Content-Type'],'application/json');assert.ok(new TextEncoder().encode(payload.body).length<=FORUM_JSON_MAX_BYTES);assert.ok(msg.components.flatMap(r=>r.components).some(c=>c.custom_id==='novel-public:read-1'));assert.equal(msg.attachments,undefined);assert.equal(splitPublishedText(body).join(''),body);
+ const cjk='甲'.repeat(4490),compact=forumPayload({chapter_no:1,title:'字节边界',body:cjk});assert.ok(cjk.length<5400);assert.ok(new TextEncoder().encode(cjk).length>FORUM_JSON_MAX_BYTES);assert.ok(JSON.parse(compact.body).message.components.flatMap(r=>r.components).some(c=>c.custom_id==='novel-public:read-1'));assert.ok(new TextEncoder().encode(compact.body).length<=FORUM_JSON_MAX_BYTES);
 });
 test('community commands require separate enablement and a forum or its thread',()=>{
  const env={COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F};
@@ -900,7 +901,7 @@ test('native terminal styling preserves clicks, visibility, mobile rows and publ
  assert.ok(edits.some(e=>e.thread===home.thread_id&&e.body.content===''&&e.body.embeds?.length===1));
 });
 
-test('long chapters survive the writing queue, full editorial input, approval and forum attachment',async()=>{
+test('long chapters survive the writing queue, full editorial input, approval and paged forum publication',async()=>{
  const {db,sqlite,env}=await editorialSetup();
  const {jobId}=await queueNovelChapter(db,G,'soyo');
  const body='甲乙\n'.repeat(6665)+'月光照进来';
@@ -921,7 +922,7 @@ test('long chapters survive the writing queue, full editorial input, approval an
  await approveNovelChapter(db,G,'soyo',jobId,raw);
  const chapter=await readNovelChapter(db,G,'soyo',1);
  assert.equal(chapter.body,body);
- assert.equal(await forumPayload(chapter).body.get('files[0]').text(),'# 第001章 · 觉醒\n\n'+body);
+ const publishedPayload=JSON.parse(forumPayload(chapter).body);assert.ok(publishedPayload.message.components.flatMap(r=>r.components).some(c=>c.custom_id==='novel-public:read-1'));assert.equal(splitPublishedText(chapter.body).join(''),body);
 });
 test('editor distinguishes truncated output and can page and confirm a recovered draft',async()=>{
  const {db,sqlite,env:base}=await editorialSetup();
@@ -1486,4 +1487,27 @@ test('length-marked reviews never bypass strict pass, current authorization or a
   assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(calls,1);
   if(mode==='valid'){assert.equal((await runEditorialTick({...env,COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED:'0'},G,'soyo',j.jobId)).reason,'auto_approval_disabled');assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);}
  }
+});
+
+
+test('413 long-chapter retry uses one compact JSON forum starter; published-scoped mobile reader returns every original character',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');const j=await queueNovelChapter(db,G,'soyo');
+ const body='序幕。🌙\n'+('雨声铺满街道，苏幽璃停下思考。\n'.repeat(400))+'尾声。';
+ const raw=JSON.stringify({...JSON.parse(make(1)),body});complete(sqlite,j.jobId,raw);await approveNovelChapter(db,G,'soyo',j.jobId,raw);
+ const env={CHAT_DB:db,BOT_TOKEN:'fake-token',COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F};
+ let posts=0,request;const fetcher=async(url,o)=>{if(!o.method)return Response.json({id:F,guild_id:G,type:15});posts++;request=JSON.parse(o.body);assert.equal(o.headers['Content-Type'],'application/json');assert.ok(new TextEncoder().encode(o.body).length<=FORUM_JSON_MAX_BYTES);assert.equal(request.message.attachments,undefined);return posts===1?new Response('',{status:413}):Response.json({id:T,parent_id:F,message:{id:M}});};
+ const first=await publishNovelChapter(env,G,'soyo',1,fetcher,{includeBranchOptions:true});assert.equal(first.status,'rejected');assert.equal(first.error,'discord_http_413');
+ const i={type:3,guild_id:G,channel_id:T,message:{id:M},member:{user:{id:M}},data:{custom_id:'novel-public:read-1'}};
+ assert.equal(await readPublishedChapterPage(env,i,1,1,{starter:true}),null);
+ await publishNovelChapter(env,G,'soyo',1,fetcher);assert.equal(posts,1);assert.equal(await resetRejectedPublication(env,G,'soyo',1),true);
+ const published=await publishNovelChapter(env,G,'soyo',1,fetcher,{includeBranchOptions:true});assert.equal(published.status,'published');assert.equal(posts,2);
+ assert.deepEqual(request.message.components.flatMap(r=>r.components).map(c=>c.custom_id),['novel-public:read-1','novel-branch:2:1','novel-branch:2:2','novel-branch:2:3']);
+ assert.equal(await readPublishedChapterPage(env,{...i,message:{id:F}},1,1,{starter:true}),null);assert.equal(await readPublishedChapterPage(env,{...i,channel_id:F},1,1,{starter:true}),null);
+ assert.equal(await readPublishedChapterPage(env,{...i,guild_id:F},1,1,{starter:true}).catch(()=>null),null);
+ let page=await rawHandleNovelPublicInteraction(env,i);assert.match(page.embeds[0].footer.text,/第 1\//);
+ let combined=page.embeds[0].description,steps=0;
+ while(true){const next=page.components.flatMap(r=>r.components).find(c=>c.label==='下一页');assert.ok(next);if(next.disabled)break;const ids=page.components.flatMap(r=>r.components).map(c=>c.custom_id).filter(Boolean);assert.equal(new Set(ids).size,ids.length);assert.ok(ids.every(id=>id.length<=100));page=await rawHandleNovelPanelInteraction(env,{...i,message:{id:F},data:{custom_id:next.custom_id}});combined+=page.embeds[0].description;assert.ok(++steps<30);}
+ assert.equal(combined,body);assert.equal((await readNovelChapter(db,G,'soyo',1)).body,body);
+ const denied=await rawHandleNovelPublicInteraction(env,{...i,message:{id:F}});assert.doesNotMatch(denied.content,/序幕/);assert.notEqual(denied.embeds?.[0]?.description,splitPublishedText(body)[0]);
+ const other=await rawHandleNovelPanelInteraction(env,{...i,member:{user:{id:F}},data:{custom_id:'novel-panel:'+M+':reader_page:1-1'}});assert.doesNotMatch(other.content,/序幕/);
 });
