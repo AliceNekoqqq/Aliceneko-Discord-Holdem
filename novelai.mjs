@@ -22,7 +22,7 @@ const clean=s=>typeof s==='string'?s.trim():'';
 const imageRequestBody=s=>clean(s).replace(/```[\s\S]*?```|^[ \t]*>.*$|`[^`\n]*`/gm,' ');
 const imageQuotes=/“[^”]*”|「[^」]*」|"[^"]*"/g;
 const directImageText=(s,placeholder=' ')=>imageRequestBody(s).replace(imageQuotes,placeholder);
-const validReply=s=>typeof s==='string'&&s.trim()&&s.length<=1700&&!/"(?:image|artistNote|parameterEvidence|relationship)"\s*:/.test(s);
+const validReply=s=>typeof s==='string'&&s.trim()&&!/"(?:image|artistNote|parameterEvidence|relationship)"\s*:/.test(s);
 const DEFAULT_ARTIST_NOTE='画好啦～我照着你给的方向画了一版，你看看是不是你想象中的感觉？';
 
 function cleanArtistNote(value){

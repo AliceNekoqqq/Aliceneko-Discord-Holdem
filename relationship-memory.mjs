@@ -40,7 +40,7 @@ export function decodeRelationshipReply(raw) {
  const {relationship,...envelope}=data;
  return {reply:data.reply,suggestion:relationship||null,envelope};
 }
-function validReply(s){return typeof s==='string'&&s.trim().length>0&&s.length<=1700&&!/"(?:relationship|ownerKey|goodwill_delta|familiarity_delta|packet|order)"\s*:/.test(s);}
+function validReply(s){return typeof s==='string'&&s.trim().length>0&&!/"(?:relationship|ownerKey|goodwill_delta|familiarity_delta|packet|order)"\s*:/.test(s);}
 export function validateRelationshipSuggestion(suggestion,text) {
  const textValue=clean(text);
  if(!suggestion||suggestion.ownerKey!=='current_user'||!['ordinary','support','meaningful','hostile'].includes(suggestion.kind))return null;
