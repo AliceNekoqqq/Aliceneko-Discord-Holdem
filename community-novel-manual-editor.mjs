@@ -1,7 +1,7 @@
 import {describeWritingError} from './community-novel-writer-response.mjs';
 // Explicit single-chapter workflow. Advances only a stored editor request on the existing worker tick.
 // Never creates a daily run, approves a chapter, posts to Discord, or retries unknown requests.
-import {readNovelWork,queueNovelChapter,initNovelSchema} from './community-novel.mjs';
+import {readNovelWork,queueNovelChapter,initNovelSchema,recoverCompleteNovelDraft} from './community-novel.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
 import {readManualRun,MANUAL_PLAN_RETRY_TOKENS} from './community-novel-manual-state.mjs';
 import {parseDailyPlan} from './community-novel-planning.mjs';
@@ -107,7 +107,9 @@ export async function runManualEditorTick(env){
   return {status:r[0].meta?.changes===1?'writer_queued':'source_changed'};
  }
  if(m.phase!=='writing')return {status:'source_changed'};
- // Writer failures, unknown outcomes, truncation stay recoverable through the existing explicit UI.
+ // Recover only known length-marked output that fully validates; the normal independent review still runs next tick.
+ if(j.status==='needs_revision'&&await recoverCompleteNovelDraft(db,g,n,j.id,{automatic:true}))return {status:'writer_recovered'};
+ // Other failures and unknown outcomes retain the existing explicit UI.
  if(j.status!=='draft')return {status:'writer_'+j.status,error:j.error};
  const result=await runEditorialTick(env,g,n,j.id,{manual:true});
  if(result.status==='human_review'){
