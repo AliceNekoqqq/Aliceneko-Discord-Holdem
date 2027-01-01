@@ -408,7 +408,7 @@ test("Gemini requests disable request storage and keep the key out of the URL", 
   const body = buildGenerateContentRequest([{role:"user",parts:[{text:"你好"}]}],"爱讲冷笑话");
   assert.equal(body.store,false);
   assert.equal(body.contents[0].role,"user");
-  assert.equal(body.generationConfig.maxOutputTokens,4096);
+  assert.equal(body.generationConfig.maxOutputTokens,undefined);
   assert.match(body.systemInstruction.parts[0].text,/每次都把意思说完整/); 
   assert.match(body.systemInstruction.parts[0].text,/爱讲冷笑话/);
   const env = {GEMINI_API_KEY:"test-secret",GEMINI_MODEL:"gemini-3.8-flash",GEMINI_PERSONA:"爱讲冷笑话"};
@@ -433,7 +433,7 @@ test("custom Gemini gateway uses OpenAI chat completions with memory and persona
   assert.deepEqual(built.messages.map(message=>message.role),["system","user","assistant","user"]);
   assert.match(built.messages[0].content,/爱讲冷笑话/);
   assert.equal(built.messages[2].content,"上一轮回复");
-  assert.equal(built.max_tokens,4096);
+  assert.equal(built.max_tokens,undefined);
   assert.equal(built.stream,false);
 
   const env = {
@@ -477,7 +477,7 @@ test("incomplete Chinese chat replies continue from the cutoff without repeating
   assert.equal(answer,"UNO 其实很简单，最先打光手牌就能获胜。");
   assert.equal(requests.length,2);
   assert.match(requests[1].messages.at(-1).content,/紧接停止处继续/);
-  assert.equal(requests[1].max_tokens,4096);
+  assert.equal(requests[1].max_tokens,undefined);
 });
 
 test("provider token-limit finish reasons trigger a continuation", async () => {
@@ -1382,4 +1382,79 @@ test('forum system replies use only public context, deduplicate, and leave ordin
  const oldPosts=posts.length;
  await replyToMention(env,message(unverified,'unknown-1'),bot);assert.equal(calls.length,2);assert.equal(posts.length,oldPosts+1,'unverified channel must get a safe error instead of a silent drop');assert.match(posts.at(-1).content,/频道.*暂时|暂时.*频道/);assert.deepEqual(posts.at(-1).allowed_mentions,{parse:[]});
  assert.equal(await replyToMention(env,message(unverified,'unknown-1'),bot),false);assert.equal(calls.length,2);assert.equal(posts.length,oldPosts+1);
+});
+
+test('chat trims optional history only after repeated gateway errors or explicit context overflow',async()=>{
+  for(const [status,failures] of [[502,2],[413,1],[400,1]]){
+    const bodies=[];
+    const data={currentSpeaker:{name:'Alice'},discord:{recentMessages:{records:['older-channel']},replyReference:{content:'quoted-text'}},channelConversation:{records:['old-record']}};
+    const contents=[{role:'user',parts:[{text:'old-input'}]},{role:'model',parts:[{text:'old-output'}]},{role:'user',parts:[{text:'current-text'}]}];
+    const answer=await generateGemini({GEMINI_API_KEY:'test',AI_REQUEST_LOG_ENABLED:'false'},contents,'chat',async(_,opts)=>{
+      bodies.push(JSON.parse(opts.body));
+      if(bodies.length<=failures)return new Response(status===400?'context_length_exceeded':'',{status});
+      return Response.json({candidates:[{content:{parts:[{text:'成功。'}]}}]});
+    },[],'',async()=>{},'verified-user',data);
+    assert.equal(answer,'成功。');
+    assert.deepEqual(bodies[failures-1].contents,contents);
+    assert.deepEqual(bodies.at(-1).contents,contents.slice(-1));
+    const prompt=JSON.stringify(bodies.at(-1).systemInstruction);
+    assert.match(prompt,/quoted-text/);
+    assert.match(prompt,/verified-user/);
+    assert.doesNotMatch(prompt,/older-channel|old-record/);
+    assert.equal(data.discord.recentMessages.records.length,1);
+  }
+});
+
+test('summaries retain the requested evidence on gateway errors',async()=>{
+  let calls=0;
+  await assert.rejects(generateGemini({GEMINI_API_KEY:'test',AI_REQUEST_LOG_ENABLED:'false'},[],'chat',async(_,opts)=>{
+    assert.match(opts.body,/summary-evidence/);
+    calls++;
+    return new Response('',{status:502});
+  },[],'',async()=>{},'',{summaryScope:'scope',discord:{recentMessages:{records:['summary-evidence']}}}),/gemini_request_failed/);
+  assert.equal(calls,4);
+});
+
+test('long structured replies survive both decoders and token cutoffs expose only public text',async()=>{
+  const {decodeRelationshipReply}=await import('./relationship-memory.mjs');
+  const {decodeImageReply}=await import('./novelai.mjs');
+  const reply='很长的一句话。'.repeat(3100);
+  const data={imageGeneration:{},relationshipExtraction:{}};
+  for(const [content,expected] of [[JSON.stringify({reply,relationship:null,image:null}),reply],
+    ['{"reply":"前半段\\n第二行','前半段\n第二行…'],['{"reply":"完整。","relationship":{"summary":"私密','完整。']]){
+    const raw=await generateGemini({GEMINI_API_KEY:'test',GEMINI_API_BASE_URL:'https://example.test/v1',AI_REQUEST_LOG_ENABLED:'false'},[],'chat',async(_,opts)=>{
+      assert.equal(JSON.parse(opts.body).max_tokens,undefined);
+      return Response.json({choices:[{message:{content},finish_reason:'length'}]});
+    },[],'',async()=>{},'',data);
+    const parsed=decodeRelationshipReply(raw);
+    assert.equal(parsed.suggestion,null);
+    assert.deepEqual(decodeImageReply(JSON.stringify(parsed.envelope),''),{reply:expected,image:null});
+  }
+});
+
+test('a rate-limited middle chunk retries in place without repeating earlier text',async t=>{
+  const replies=[],input='长'.repeat(1900)+'保留末尾',reply='甲'.repeat(1799)+'😊'+'乙'.repeat(2600)+'。';
+  let limited=false,received;
+  t.mock.method(globalThis,'setTimeout',callback=>{queueMicrotask(callback);return 0;});
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(url.includes('generativelanguage')){
+      received=JSON.parse(options.body).contents.at(-1).parts[0].text;
+      return Response.json({candidates:[{content:{parts:[{text:reply}]}}]});
+    }
+    if(url.endsWith('/messages')&&options.method==='POST'){
+      if(replies.length===1&&!limited){limited=true;return Response.json({retry_after:0.1},{status:429});}
+      replies.push(JSON.parse(options.body));
+    }
+    return Response.json({});
+  });
+  await replyToMention({BOT_TOKEN:'test',GEMINI_API_KEY:'test',AI_REQUEST_LOG_ENABLED:'false'},
+    {id:'long',guild_id:'g',channel_id:'c',author:{id:'u'},content:'<@bot> '+input},'bot');
+  assert.equal(received,input);
+  assert.equal(limited,true);
+  assert.equal(replies.length,3);
+  assert.equal(replies.map(r=>r.content).join(''),reply);
+  for(const r of replies){
+    assert.ok(r.content.isWellFormed()&&r.content.length<=1800);
+    assert.deepEqual(r.allowed_mentions,{parse:[]});
+  }
 });

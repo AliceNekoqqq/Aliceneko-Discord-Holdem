@@ -29,7 +29,6 @@ export const CHAT_MEMORY_LIMIT = 30;
 export const MAX_PERSONA_CHARS = 5000;
 export const MAX_USER_CHARS = 1800;
 export const MAX_REPLY_CHARS = 1700;
-export const CHAT_MAX_OUTPUT_TOKENS = 4096;
 const APPEARANCE_MODEL = "gemini-3.1-pro-preview";
 const APPEARANCE_MAX_OUTPUT_TOKENS = 8192;
 
@@ -173,11 +172,25 @@ export function makeSystemInstruction(persona = "", context = "chat", emojiToken
   return base.join("\n");
 }
 
+// The image and relationship envelopes are also used for ordinary conversation.
+function isConversation(context,data) {
+  return context==='chat' && !data.redPacketExtraction && !data.tavernOrderExtraction &&
+    !data.flowerOrderExtraction && !data.imageCommand && !data.imageReplyRepair &&
+    !data.imagePromptRequested && !data.imagePromptRefine && !data.imageGeneration?.explicit;
+}
+
+function outputBudget(context,data,key) {
+  if(isConversation(context,data))return {};
+  const tokens=context==='appearance'?APPEARANCE_MAX_OUTPUT_TOKENS:context==='welcome'?256:
+    context==='ugc'?3072:['game','novel-system'].includes(context)?512:data.imageGeneration?2048:4096;
+  return {[key]:tokens};
+}
+
 export function buildGenerateContentRequest(contents, persona = "", context = "chat", emojiTokens = [], knowledge = "", speakerIdentity = "", runtimeData = {}) {
   return {
     systemInstruction:{parts:[{text:makeSystemInstruction(persona, context, emojiTokens, knowledge, speakerIdentity,runtimeData)}]},
     contents,
-    generationConfig:{temperature:context === "game" ? 0.85 : ['ugc','appearance'].includes(context) ? 0.2 : 0.7,maxOutputTokens:context==='appearance'?APPEARANCE_MAX_OUTPUT_TOKENS:context==='welcome'?256:context === 'ugc'?3072:['game','novel-system'].includes(context) ? 512 : (runtimeData.imageGeneration?2048:CHAT_MAX_OUTPUT_TOKENS),...(context==='appearance'?{thinkingConfig:{thinkingLevel:"LOW"}}:{}),...((context==='appearance'||runtimeData.imageGeneration||runtimeData.redPacketExtraction||runtimeData.tavernOrderExtraction||runtimeData.relationshipExtraction||runtimeData.flowerOrderExtraction)?{responseMimeType:"application/json"}:{})},
+    generationConfig:{temperature:context === "game" ? 0.85 : ['ugc','appearance'].includes(context) ? 0.2 : 0.7,...outputBudget(context,runtimeData,'maxOutputTokens'),...(context==='appearance'?{thinkingConfig:{thinkingLevel:"LOW"}}:{}),...((context==='appearance'||runtimeData.imageGeneration||runtimeData.redPacketExtraction||runtimeData.tavernOrderExtraction||runtimeData.relationshipExtraction||runtimeData.flowerOrderExtraction)?{responseMimeType:"application/json"}:{})},
     store:false
   };
 }
@@ -195,7 +208,7 @@ export function buildOpenAIChatRequest(contents, persona = "", context = "chat",
     model,
     messages,
     temperature:context === "game" ? 0.85 : ['ugc','appearance'].includes(context) ? 0.2 : 0.7,
-    max_tokens:context==='appearance'?APPEARANCE_MAX_OUTPUT_TOKENS:context==='welcome'?256:context === 'ugc'?3072:['game','novel-system'].includes(context) ? 512 : (runtimeData.imageGeneration?2048:CHAT_MAX_OUTPUT_TOKENS),
+    ...outputBudget(context,runtimeData,'max_tokens'),
     stream:false,
     ...(context==='appearance'?{reasoning_effort:"low"}:{}),
     ...((context==='appearance'||runtimeData.imageGeneration||runtimeData.redPacketExtraction||runtimeData.tavernOrderExtraction||runtimeData.relationshipExtraction||runtimeData.flowerOrderExtraction)?{response_format:{type:"json_object"}}:{})
@@ -333,6 +346,18 @@ function retryDelay(response,retry) {
   return Math.min(60000,Math.max(3000*2**retry,Number.isFinite(hinted)?hinted:0));
 }
 
+// Retry with less optional history. Keep identity, current input, images and quoted text.
+function smallerChatRequest(contents,data) {
+  const {channelConversation,discord,...rest}=data;
+  const {recentMessages,...current}=discord||{};
+  return {contents:contents.slice(-1),data:{...rest,...(discord?{discord:current}:{})}};
+}
+
+function inputTooLarge(error) {
+  return error.status===413 || ([400,422].includes(error.status) &&
+    /context_length_exceeded|maximum context length|context window|too many input tokens|input.{0,30}(?:too long|token limit)|上下文.{0,10}(?:过长|超限)/i.test(error.providerMessage||''));
+}
+
 export async function generateGemini(env, contents, context = "chat", fetcher = fetch, emojiTokens = [], knowledge = "", wait = waitForRetry, speakerIdentity = "", runtimeData = {}) {
   env=await resolveModelRuntime(env);
   if (!env.GEMINI_API_KEY) throw new Error("missing_gemini_key");
@@ -351,6 +376,9 @@ export async function generateGemini(env, contents, context = "chat", fetcher = 
     : "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent";
   let answer="";
   let requestContents=contents;
+  const chat=isConversation(context,runtimeData);
+  let reduced=false;
+  let gatewayErrors=0;
   // One shared failure budget for the original request and any continuation.
   const generationId=crypto.randomUUID();
   let requestAttempt=0;
@@ -402,6 +430,19 @@ export async function generateGemini(env, contents, context = "chat", fetcher = 
         break;
       } catch(error) {
         await requestLog(env,{...entry,status:response?.status,durationMs:Date.now()-startedAt,error:redactRequestLog(env,`${error.name||'Error'}: ${error.message||''}${error.providerMessage?' | '+error.providerMessage:''}`)},true);
+        const oversized=inputTooLarge(error);
+        const gatewayFailed=[502,503,504].includes(error.status)&&error.retryable!==false;
+        if(gatewayFailed)gatewayErrors++;
+        if(chat&&!attempt&&!reduced&&!runtimeData.summaryScope&&retries<retryLimit&&
+           (oversized||(gatewayFailed&&gatewayErrors>=2))&&
+           (contents.length>1||runtimeData.channelConversation||runtimeData.discord?.recentMessages)){
+          const smaller=smallerChatRequest(contents,runtimeData);
+          requestContents=contents=smaller.contents;
+          runtimeData=smaller.data;
+          reduced=true;
+          error.retryable=true;
+          console.info('ai_chat_history_reduced',{generationId,status:error.status});
+        }
         if(error.retryable===false||retries>=retryLimit) {
           failure=error;
           break;
@@ -416,7 +457,22 @@ export async function generateGemini(env, contents, context = "chat", fetcher = 
       break;
     }
     if(context==='appearance'&&/^(length|max_tokens|max_output_tokens)$/i.test(result.finishReason))throw Error('appearance_output_truncated');
-    if(runtimeData.redPacketExtraction||runtimeData.imageGeneration||context==='appearance'){if(result.answer.length>20000)throw Error('tool_output_too_large');return result.answer;}
+    if(chat&&(runtimeData.imageGeneration||runtimeData.relationshipExtraction)){
+      // Never append prose to a tool envelope. Recover only the first public string
+      // on token exhaustion. Existing decoders still validate it before delivery.
+      const raw=result.answer.replace(/^\s*\x60{3}(?:json)?\s*/i,'');
+      if(/^(?:length|max_tokens|max_output_tokens)$/i.test(result.finishReason)){
+        const partial=raw.match(/^\s*\{\s*"reply"\s*:\s*("(?:[^"\\]|\\.)*)$/u);
+        if(partial){
+          try{
+            const reply=JSON.parse(partial[1]+'"').toWellFormed().trimEnd();
+            if(reply)return JSON.stringify({reply:reply+'…'});
+          }catch{} // Invalid escape. Leave rejection to the normal decoder.
+        }
+      }
+      if(raw.trimStart().startsWith('{'))return result.answer;
+    }
+    if(runtimeData.redPacketExtraction||(!chat&&runtimeData.imageGeneration)||context==='appearance'){if(result.answer.length>20000)throw Error('tool_output_too_large');return result.answer;}
     if(context==='novel-system')return clampReply(result.answer);
     if(context==='ugc'){
       if(result.answer.length>20000)throw new Error('ugc_output_too_large');
@@ -673,6 +729,18 @@ export function startTypingIndicator(env, channelId, fetcher = fetch) {
   };
 }
 
+// Only retry explicit rate-limit rejections. An ambiguous timeout may have posted already.
+async function sendChatPart(url,options) {
+  for(let retry=0;;retry++){
+    const response=await fetch(url,{...options,signal:AbortSignal.timeout(8000)});
+    if(response.status!==429||retry>=3)return response;
+    const hint=response.headers.get('retry-after')??(await response.json().catch(()=>null))?.retry_after;
+    const seconds=Number(hint);
+    if(seconds>60)return response;
+    await waitForRetry(Number.isFinite(seconds)&&seconds>0?Math.ceil(seconds*1000)+100:1000);
+  }
+}
+
 async function sendChannelReply(env, message, content, packet=null,orderDraft=null,flowerDraft=null,{retryMessageId,canRetry}={}) {
   if(packet?.id&&JSON.parse(packet.parts||'[]').includes(0)&&/掺|💩|屎|便便|恶作剧|改名|昵称|0\s*(?:币|酒馆币)|零币|十分钟|10分钟/.test(String(content)))content='来拆红包吧。';
   const chunks=[];
@@ -683,13 +751,15 @@ async function sendChannelReply(env, message, content, packet=null,orderDraft=nu
       if(/[\uD800-\uDBFF]/.test(remaining[end-1]))end--;
       const boundary=remaining.lastIndexOf('\n',end-1);
       if(boundary>=900)end=boundary+1;
-      chunks.push(remaining.slice(0,end));remaining=remaining.slice(end);
+      const part=remaining.slice(0,end);
+      if(part.trim())chunks.push(part);
+      remaining=remaining.slice(end);
     }
-    chunks.push(remaining);
+    if(remaining.trim()||!chunks.length)chunks.push(remaining);
     content=chunks.shift();
   }
   const orderCard=orderDraft?draftData(orderDraft,String(message.author.id),String(message.guild_id),true):null;
-  const response = await fetch("https://discord.com/api/v10/channels/" + message.channel_id + "/messages" + (retryMessageId?"/"+retryMessageId:""),{
+  const response = await sendChatPart("https://discord.com/api/v10/channels/" + message.channel_id + "/messages" + (retryMessageId?"/"+retryMessageId:""),{
     method:retryMessageId?"PATCH":"POST",
     headers:{Authorization:"Bot " + env.BOT_TOKEN,"Content-Type":"application/json"},
     body:JSON.stringify({
@@ -701,14 +771,13 @@ async function sendChannelReply(env, message, content, packet=null,orderDraft=nu
       ...(canRetry?{components:chatRetryButtons(message)}:{}),
       ...(!retryMessageId&&env.AZURE_SPEECH_KEY?{nonce:message.id,enforce_nonce:true}:{}),
       allowed_mentions:{parse:[]}
-    }),
-    signal:AbortSignal.timeout(8000)
+    })
   });
   if (!response.ok) {if(packet?.id&&response.status>=400&&response.status<500)await packetRpc(env,message.guild_id,{action:"cancelDelivery",id:packet.id}).catch(()=>{});const error=new Error("discord_reply_failed");error.status=response.status;throw error;}
   for(const part of chunks){
-    const next=await fetch("https://discord.com/api/v10/channels/"+message.channel_id+"/messages",{
+    const next=await sendChatPart("https://discord.com/api/v10/channels/"+message.channel_id+"/messages",{
       method:"POST",headers:{Authorization:"Bot "+env.BOT_TOKEN,"Content-Type":"application/json"},
-      body:JSON.stringify({content:part,allowed_mentions:{parse:[]}}),signal:AbortSignal.timeout(8000)
+      body:JSON.stringify({content:part,allowed_mentions:{parse:[]}})
     });
     if(!next.ok){const error=new Error("discord_reply_failed");error.status=next.status;throw error;}
   }
@@ -894,7 +963,7 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
   const guildId = String(message.guild_id || "");
   const userId = String(message.author?.id || "");
   const channelId = String(message.channel_id || "");
-  const content = clamp(textValue(textValue(message.content).replace(new RegExp("<@!?" + botId + ">","g")," ")),MAX_USER_CHARS);
+  const content = textValue(textValue(message.content).replace(new RegExp("<@!?" + botId + ">","g")," "));
   // Route the verified forum before normal persona, memory, transactions or image tooling.
   const systemScope=await novelSystemScope(env,message);
   if(systemScope!=='outside'){
@@ -913,7 +982,7 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
       let reply;
       try{
         const novelPublic=await novelSystemPublicContext(env,guildId);
-        reply=await generateGemini(env,[{role:'user',parts:[{text:novelSystemInput(content)}]}],'novel-system',fetch,[],'',waitForRetry,'',{novelPublic});
+        reply=await generateGemini(env,[{role:'user',parts:[{text:novelSystemInput(clamp(content,MAX_USER_CHARS))}]}],'novel-system',fetch,[],'',waitForRetry,'',{novelPublic});
       }catch{reply='终端暂时无法读取连载档案。请以小说大厅及已发布章节为准。';}
       await sendChannelReply(env,message,novelSystemReply(reply),null,null,null,{retryMessageId});
     }catch{console.warn('novel_system_chat_failed',{channelId});}
@@ -1011,7 +1080,7 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
     const last=history.at(-1);
     const runtimeData={currentSpeaker:prepared.currentSpeaker};
     const appearanceTargets=imageEnabled?imageAppearanceTargets(currentUserText,message,discordContext.reference,prepared.idsToKeys,env.DEVELOPER_DISCORD_USER_ID,botId):[];
-    if(imageEnabled)runtimeData.imageGeneration={source:'current_user_message_only',appearanceTargets:appearanceTargets.map(({id,...target})=>target)};
+    if(imageEnabled)runtimeData.imageGeneration={...(imageRequested?{explicit:true}:{}),source:'current_user_message_only',appearanceTargets:appearanceTargets.map(({id,...target})=>target)};
     if(imageRequested&&env.GEMINI_IMAGE_PROMPT_MODEL)runtimeData.imagePromptRequested=true;
     const mentionBindings=directMentionBindings(currentUserText,prepared.idsToKeys,env.DEVELOPER_DISCORD_USER_ID);
     if(mentionBindings.length)runtimeData.directMentions={source:'current_message',bindings:mentionBindings,rule:'position为最后一条user正文中@从左到右的序号，key明确对应成员身份。问@的人是谁时优先用该key，不用引用作者、引用回复对象或matched记忆代替；unknown不猜。verifiedDeveloper由程序核验，与当前发言者是否开发者无关。旧模型回复不是身份依据。'};
@@ -1108,6 +1177,7 @@ export async function replyToMention(env, message, botId, retryMessageId=null) {
       canRetry=!loginMissing&&!promptBlocked;
       responseText=loginMissing ? TEXT_MODEL_COOKIE_NOTICE : promptBlocked
       ? '文字模型拦截了这轮聊天请求。'
+      : [502,503,504].includes(error?.status) ? '聊天接口暂时不可用（'+error.status+'），请稍后点「重试」。'
       : '这轮聊天回复没能生成，请稍后重试。';}
     else return true;
   } finally {
