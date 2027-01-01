@@ -11,7 +11,7 @@ test('diagnostics use the exact real writer model and endpoint, with protected a
  const e=env();assert.equal(writerEndpoint(e),'https://example.test/v1/chat/completions');assert.equal(writerModel(e),'pg-test');
  const r=await runWriterDiagnostic(e,guild,'models',{now:60000,fetcher:async(url,o)=>{assert.equal(url,'https://example.test/v1/models');assert.equal(o.method,'GET');assert.equal(o.redirect,'manual');assert.equal(o.headers.Authorization,'Bearer '+key);return Response.json({data:[{id:'pg-test'},{id:'pg-other'},{id:'other'}]});}});
  assert.equal(r.reason,'ok');assert.equal(r.listed,true);assert.equal(r.pgCount,2);assert(!JSON.stringify(r).includes(key));
- const q=await runWriterDiagnostic(e,guild,'generate',{now:60000,fetcher:async(url,o)=>{assert.equal(url,writerEndpoint(e));assert.equal(o.method,'POST');const b=JSON.parse(o.body);assert.equal(b.model,writerModel(e));assert.equal(b.max_tokens,32);assert.equal(b.stream,false);assert(!o.body.includes(key));return Response.json({choices:[{message:{content:'OK'}}]});}});
+ const q=await runWriterDiagnostic(e,guild,'generate',{now:60000,fetcher:async(url,o)=>{assert.equal(url,writerEndpoint(e));assert.equal(o.method,'POST');const b=JSON.parse(o.body);assert.equal(b.model,writerModel(e));assert.equal(b.max_tokens,32);assert.equal(b.stream,false);assert(!o.body.includes(key));return Response.json({choices:[{message:{content:'OK'},finish_reason:'stop'}]});}});
  assert.equal(q.reason,'ok');
  const blocked=await runWriterDiagnostic(e,guild,'generate',{now:60001,fetcher:()=>{throw Error('must not call')}});assert.equal(blocked.reason,'cooldown');
 });
@@ -36,7 +36,7 @@ test('editor-only diagnostic panel is private and generation requires explicit c
  const editor={type:3,guild_id:guild,channel_id:e.COMMUNITY_NOVEL_FORUM_ID,member:{user:{id:e.DEVELOPER_DISCORD_USER_ID}}};
  const panel=await renderNovelPanel(e,editor,'writer_diag');assert.equal(panel.flags,64);assert.match(panel.embeds[0].description,/pg-test/);assert(!JSON.stringify(panel).includes(key));
  const buttons=panel.components.flatMap(r=>r.components);assert(buttons.some(b=>b.label==='检测模型列表'));
- const gen=buttons.find(b=>b.label==='最小生成测试');assert(gen);
+ const gen=buttons.find(b=>b.label==='测试正文');assert(gen);
  const confirmation=await handleNovelPanelInteraction(e,{...editor,data:{custom_id:gen.custom_id}});
  assert.match(confirmation.embeds[0].description,/可能产生少量费用/);assert(confirmation.components[0].components.some(b=>b.label==='确认'));
  const other={...editor,member:{user:{id:'333333333333333333'}}};
@@ -47,11 +47,41 @@ test('editor-only diagnostic panel is private and generation requires explicit c
 test('generation diagnostics identify reasoning-only, structured content and malformed provider response without raw data',async()=>{
  for(const [data,reason] of [
   [{choices:[{message:{content:null,reasoning_content:'private thought '+key}}]},'invalid_response_reasoning_only'],
-  [{choices:[{message:{content:[{type:'text',text:'O'},{type:'text',text:'K'}]}}]},'ok'],
+  [{choices:[{message:{content:[{type:'text',text:'O'},{type:'text',text:'K'}]},finish_reason:'stop'}]},'ok'],
   [{error:{message:'private '+key}},'invalid_provider_response'],
   [{choices:[{message:{content:''}}]},'invalid_response_empty'],
  ]){
   const e=env();const r=await runWriterDiagnostic(e,guild,'generate',{now:60000,fetcher:async()=>Response.json(data)});
   assert.equal(r.reason,reason);assert(!JSON.stringify(r).includes(key));assert(!formatWriterDiagnostic(writerDiagnosticConfig(e),r).includes('private thought'));
  }
+});
+
+test('role-specific diagnostic uses requested model, global generation cooldown and safe finish status',async()=>{
+ const e={...env(),GEMINI_NOVEL_PLAN_MODEL:'pg-plan',GEMINI_NOVEL_REVIEW_MODEL:'pg-review'};const calls=[];
+ const probe=async(role,now,finishReason,status=200)=>runWriterDiagnostic(e,guild,'generate',{role,now,fetcher:async(url,o)=>{const req=JSON.parse(o.body);calls.push(req.model);assert.equal(req.max_tokens,32);assert.equal(req.messages.length,1);return status===200?Response.json({choices:[{message:{content:'OK'},finish_reason:finishReason}]}):Response.json({error:{code:'server_error',message:key}},{status});}});
+ assert.equal((await probe('chapter',60000,'length')).reason,'output_length_limit');
+ assert.equal((await probe('plan',60001,'stop')).reason,'cooldown');
+ const plan=await probe('plan',90000,'stop');assert.equal(plan.reason,'ok');assert.equal(plan.role,'plan');assert.match(formatWriterDiagnostic(writerDiagnosticConfig(e),plan),/策划连通测试/);
+ const review=await probe('review',120000,'stop',503);assert.equal(review.reason,'upstream');assert.equal(review.role,'review');assert(!JSON.stringify(review).includes(key));
+ assert.equal((await probe('review',150000,undefined)).reason,'probe_finish_unknown');
+ assert.equal((await probe('review',180000,'tool_calls')).reason,'probe_finish_unknown');
+ assert.deepEqual(calls,['pg-test','pg-plan','pg-review','pg-review','pg-review']);
+ const invalid=await probe('other',210000,'stop');assert.equal(invalid.reason,'disabled');assert.equal(calls.length,5);
+ const list=await runWriterDiagnostic(e,guild,'models',{now:60000,fetcher:async()=>Response.json({data:[{id:'pg-test'},{id:'pg-review'}]})});
+ assert.equal(list.listed,true);assert.equal(list.listedPlan,false);assert.equal(list.listedReview,true);
+});
+test('all three private role buttons bind the exact confirmation; legacy and malformed roles fail safely',async()=>{
+ const {renderNovelPanel,handleNovelPanelInteraction}=await import('./community-novel-panel.mjs');
+ const e={...env(),DEVELOPER_DISCORD_USER_ID:'111111111111111111',COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1',COMMUNITY_NOVEL_FORUM_ID:'222222222222222222'};
+ const i={type:3,guild_id:guild,channel_id:e.COMMUNITY_NOVEL_FORUM_ID,member:{user:{id:e.DEVELOPER_DISCORD_USER_ID}}};
+ const page=await renderNovelPanel(e,i,'writer_diag'),buttons=page.components.flatMap(r=>r.components);assert.equal(new Set(buttons.map(b=>b.custom_id)).size,buttons.length);
+ for(const [role,label] of [['chapter','正文'],['plan','策划'],['review','审稿']]){
+  const b=buttons.find(b=>b.label==='测试'+label);assert.ok(b);
+  const c=await handleNovelPanelInteraction(e,{...i,data:{custom_id:b.custom_id}});
+  assert.match(c.embeds[0].description,new RegExp('当前'+label+'模型'));assert.ok(c.components.flatMap(r=>r.components).some(b=>b.custom_id.endsWith('writer_generate_yes:'+role)));
+ }
+ const legacy=await handleNovelPanelInteraction(e,{...i,data:{custom_id:'novel-panel:'+i.member.user.id+':writer_generate:0'}});
+ assert.match(legacy.embeds[0].description,/当前正文模型/);
+ const invalid=await handleNovelPanelInteraction(e,{...i,data:{custom_id:'novel-panel:'+i.member.user.id+':writer_generate_yes:other'}});
+ assert.match(invalid.embeds[0].description,/无效测试阶段/);
 });
