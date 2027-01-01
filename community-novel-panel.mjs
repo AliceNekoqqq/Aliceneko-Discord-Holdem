@@ -11,7 +11,7 @@ import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot
 import {styleNovelSurface} from './community-novel-appearance.mjs';
 import {readManualRun} from './community-novel-manual-state.mjs';
 import {manualStartSnapshot,startManualEditor,readManualEditorStatus,formatManualEditorStatus} from './community-novel-manual-editor.mjs';
-import {writerDiagnosticConfig,runWriterDiagnostic,formatWriterDiagnostic} from './community-novel-writer-diagnostics.mjs';
+import {writerDiagnosticConfig,runWriterDiagnostic,formatWriterDiagnostic,parseProbeRole,probeRoleLabels} from './community-novel-writer-diagnostics.mjs';
 import {continuityActions,continuityModal,renderContinuityPanel,submitContinuityForm} from './community-novel-continuity-panel.mjs';
 import {isReaderArchiveAction,isReaderArchiveInteraction,renderReaderArchivePanel,readerArchiveModalResponse,handleReaderArchiveInteraction} from './community-novel-reader-archive-panel.mjs';
 const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
@@ -264,12 +264,18 @@ async function renderPanel(env,i,action='home',arg='0'){
  }
  if(action==='writer_diag'||action==='writer_models'||action==='writer_generate_yes'){
   const config=writerDiagnosticConfig(env);
-  const result=action==='writer_diag'?null:await runWriterDiagnostic(env,g,action==='writer_models'?'models':'generate');
+  const role=action==='writer_generate_yes'?parseProbeRole(arg):'chapter';
+  if(!role)return base('无效测试阶段，请重新打开诊断。',[back(i,'writer_diag')]);
+  const result=action==='writer_diag'?null:await runWriterDiagnostic(env,g,action==='writer_models'?'models':'generate',{role});
   return base(formatWriterDiagnostic(config,result),[
-   row(button(i,'检测模型列表','writer_models',0,2,!config.keyConfigured||!config.endpointConfigured),button(i,'最小生成测试','writer_generate',0,1,!config.keyConfigured||!config.endpointConfigured)),
+   row(...Object.entries(probeRoleLabels).map(([role,label])=>button(i,'测试'+label,'writer_generate',role,role==='chapter'?1:2,!config.keyConfigured||!config.endpointConfigured))),
+   row(button(i,'检测模型列表','writer_models',0,2,!config.keyConfigured||!config.endpointConfigured)),
    row(button(i,'刷新配置','writer_diag'),button(i,'返回控制台','editor'))]);
  }
- if(action==='writer_generate')return confirm(i,'确认使用当前正文模型发起一次最小生成请求？最多 32 输出 token，可能产生少量费用。不生成或修改小说稿件。','writer_generate_yes',0,'writer_diag');
+ if(action==='writer_generate'){
+  const role=parseProbeRole(arg);if(!role)return base('无效测试阶段，请重新打开诊断。',[back(i,'writer_diag')]);
+  return confirm(i,'确认使用当前'+probeRoleLabels[role]+'模型发起一次连通测试？最多 32 输出 token，可能产生少量费用。不生成或修改小说稿件；只验证所选模型的短文本接口。','writer_generate_yes',role,'writer_diag');
+ }
  if(action==='forum_admin'||action==='forum_logs')return forumPanel(env,i,action==='forum_logs');
  if(action==='forum_start')return confirm(i,'确认在配置的真实论坛新增所需标签及公开功能帖，并启用周期维护？不会删除现有内容。','forum_start_yes',0,'forum_admin');
  if(action==='forum_start_yes'){await setManagedForum(env,g,true);return forumPanel(env,i,false,'已启用论坛维护，定时任务将逐项处理。');}
