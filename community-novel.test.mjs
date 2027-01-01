@@ -544,18 +544,29 @@ test('unknown forum create never repeats; explicit rejection can be reset',async
  assert.equal(sent.filter(p=>p.name.includes('连载总目录')).length,1);
  assert.equal(state.posts.filter(p=>p.status==='published').length,3);
 });
-test('daily poll public post is published-source bound and public buttons are private and round-bound',async()=>{
- const s=await managedSetup(),{env,db,sqlite,fetcher,sent}=s;
+test('daily poll stays in the chapter footer; no standalone poll is created, and an existing legacy post becomes a redirect without losing votes',async()=>{
+ const s=await managedSetup(),{env,db,sqlite,fetcher,sent,threads,edits}=s;
  const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());await approveNovelChapter(db,G,'soyo',j.jobId,make());
  await initPublicationSchema(db);sqlite.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?, 'soyo',1,?,'published',?,?,0)").run(G,F,T,M);
  await openBranchPoll(db,G,'soyo',1,1000);await setManagedForum(env,G,true);
  for(let i=0;i<14;i++)await runManagedForumTick(env,{fetcher});
- const p=(await readManagedForum(env,G)).posts.find(x=>x.slot==='poll-2');assert(p);assert.equal(sent.filter(x=>x.name==='明日剧情 · 第 2 章').length,1);
- const i={type:3,guild_id:G,channel_id:p.thread_id,message:{id:p.message_id},member:{user:{id:T}},data:{custom_id:'novel-public:vote-2-2'}};
+ assert.equal(sent.length,4);assert(!(await readManagedForum(env,G)).posts.some(x=>x.slot.startsWith('poll-')));
+ // Simulate the real continuation of a previously registered legacy poll.
+ const oldThread='600000000000000001',oldMessage='600000000000000002',footer='600000000000000003';
+ threads.set(oldThread,{id:oldThread,parent_id:F,guild_id:G,flags:0,thread_metadata:{archived:false,locked:false},message:{id:oldMessage}});
+ sqlite.prepare("INSERT INTO community_novel_forum_posts(guild_id,forum_id,slot,status,thread_id,message_id,rendered,updated_at) VALUES(?,?,'poll-2','published',?,?,'legacy',0)").run(G,F,oldThread,oldMessage);
+ const i={type:3,guild_id:G,channel_id:oldThread,message:{id:oldMessage},member:{user:{id:T}},data:{custom_id:'novel-public:vote-2-2'}};
  assert.match((await handleNovelPublicInteraction(env,{...i,message:{id:F}})).content,/无效/);
- assert.match((await handleNovelPublicInteraction(env,i)).content,/已记录/);
- assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[0,1,0]);
- const h=await handleNovelPublicInteraction(env,{...i,data:{custom_id:'novel-public:home'}});assert.equal(h.flags,64);assert(!h.content.includes('待审核'));
+ assert.match((await handleNovelPublicInteraction(env,i)).content,/已记录/);assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[0,1,0]);
+ await readNovelNextLink(db,G,'soyo',1);
+ sqlite.prepare("INSERT INTO community_novel_next_links(guild_id,novel_id,chapter_no,forum_id,thread_id,starter_id,status,message_id,attempts,updated_at) VALUES(?,?,?,?,?,?,'created',?,1,0)").run(G,'soyo',1,F,T,M,footer);
+ sqlite.prepare("INSERT INTO community_novel_layout_receipts(guild_id,novel_id,chapter_no,thread_id,starter_id,footer_id,updated_at) VALUES(?,?,?,?,?,?,0)").run(G,'soyo',1,T,M,footer);
+ for(let i=0;i<10;i++)await runManagedForumTick(env,{fetcher});
+ assert.equal(sent.length,4);
+ const legacy=(await readManagedForum(env,G)).posts.find(x=>x.slot==='poll-2');assert.equal(legacy.thread_id,oldThread);assert.match(legacy.rendered,/投票入口已迁移/);assert.match(legacy.rendered,new RegExp(footer));assert(!legacy.rendered.includes('novel-public:vote-2-'));
+ const home=await managedForumPayload(env,G,'home');assert.ok(home.components.flatMap(r=>r.components).some(c=>c.label==='文末投票'&&c.url.endsWith('/'+T+'/'+footer)));assert(!JSON.stringify(home).includes(oldThread));
+ assert.match((await handleNovelBranchButton(env,{type:3,guild_id:G,channel_id:T,message:{id:footer},member:{user:{id:T}},data:{custom_id:'novel-branch:2:1'}})).data.content,/已选择 A/);
+ assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[1,0,0]);
  await settleBranchPoll(db,G,'soyo',2,2000);
  const closed=await managedForumPayload(env,G,'poll-2');assert.match(closed.content,/已结算/);assert(!JSON.stringify(closed.components).includes('vote-2-'));
 });
@@ -761,13 +772,13 @@ test('button walkthrough: a new editor initializes, generates, reviews, publishe
  console.log('CLICK_PATH',clicks.length,'clicks',new Set(clicks).size,'unique labels');
  }finally{globalThis.fetch=realFetch;}
 });
-test('public walkthrough: each registered forum entrance, two vote routes, linked private panels and pause state',async()=>{
+test('public walkthrough: fixed forum entrances, chapter ballot, linked private panels and pause state',async()=>{
  const s=await managedSetup(),{env,db,sqlite,fetcher}=s;
  const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());await approveNovelChapter(db,G,'soyo',j.jobId,make());
  await initPublicationSchema(db);sqlite.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?, 'soyo',1,?,'published',?,?,0)").run(G,F,T,M);
  await openBranchPoll(db,G,'soyo',1,1000);await setManagedForum(env,G,true);
  for(let i=0;i<20;i++)await runManagedForumTick(env,{fetcher});
- const posts=(await readManagedForum(env,G)).posts;assert.equal(posts.length,5);
+ const posts=(await readManagedForum(env,G)).posts;assert.equal(posts.length,4);
  let checked=0;
  for(const p of posts){
  const payload=await managedForumPayload(env,G,p.slot,posts);
@@ -780,13 +791,13 @@ test('public walkthrough: each registered forum entrance, two vote routes, linke
   if(next){const follow=await handleNovelPanelInteraction(env,{...i,data:{custom_id:next.custom_id}});assert.ok(!/无效|未开放|权限/.test(follow.content));}
  }
  }
- assert.equal(checked,15);
- assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[0,0,1]);
+ assert.equal(checked,10);
+ assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[0,0,0]);
  const direct=await handleNovelBranchButton(env,{type:3,guild_id:G,channel_id:T,message:{id:M},member:{user:{id:T}},data:{custom_id:'novel-branch:2:1'}});
  assert.match(direct.data.content,/已选择 A/);assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[1,0,0]);
- const p=posts.find(p=>p.slot==='poll-2');
+ const p=posts.find(p=>p.slot==='home');
  await setManagedForum(env,G,false);
- const still=await handleNovelPublicInteraction(env,{type:3,guild_id:G,channel_id:p.thread_id,channel:{parent_id:F},message:{id:p.message_id},member:{user:{id:T}},data:{custom_id:'novel-public:vote-2-2'}});
+ const still=await handleNovelPublicInteraction(env,{type:3,guild_id:G,channel_id:p.thread_id,channel:{parent_id:F},message:{id:p.message_id},member:{user:{id:T}},data:{custom_id:'novel-public:home'}});
  console.log('PUBLIC_WALKTHROUGH',checked,'entrances; pause:',still.content);
  assert.deepEqual((await readBranchPoll(db,G,'soyo',2)).counts,[1,0,0]);
  assert.match(still.content,/已暂停/);
@@ -847,7 +858,7 @@ test('maintenance log is bounded and scoped, stale cron is visible even after ma
  assert.equal(s.runs.length,20);assert.equal(s.runs[0].started_at,now+22);
  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM community_novel_forum_runs').get().n,20);
  sqlite.prepare("INSERT INTO community_novel_forum_posts(guild_id,forum_id,slot,status,updated_at) VALUES(?,?,'poll-9','published',?)").run(G,F,now);
- const page=await monitor(env);assert.match(page.content,/常驻帖 4\/4.*100%/);assert.match(page.content,/剧情投票帖 · 已创建 1/);
+ const page=await monitor(env);assert.match(page.content,/常驻帖 4\/4.*100%/);assert.match(page.content,/旧剧情投票帖 · 已保留 1/);
  assert.match(page.content,/最近定时执行.*触发器/);assert.match(page.content,/discord.com\/channels/);
  assert.equal((await monitor(env,'forum_logs')).content.match(/<t:/g).length,10);
 });

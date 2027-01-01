@@ -139,7 +139,7 @@ async function forumPanel(env,i,logs=false,notice=''){
   lines.push((!p?'○ ':published&&!p.error?'✓ ':'⚠ ')+name+' · '+label+(p?.error?' · '+forumReason(p.error,p.status):''));
  }
  const polls=s.posts.filter(p=>/^poll-\d+$/.test(p.slot));
- if(polls.length)lines.push('剧情投票帖 · 已创建 '+polls.filter(p=>p.status==='published').length+'，待处理 '+polls.filter(p=>p.status!=='published'||p.error).length+'（单独统计）');
+ if(polls.length)lines.push('旧剧情投票帖 · 已保留 '+polls.filter(p=>p.status==='published').length+'，待处理 '+polls.filter(p=>p.status!=='published'||p.error).length+'（不再单独新建）');
  lines.push('','**运行记录**',last?'**最近执行** '+runTime(last)+' · '+runSource(last)+' · '+forumResult(last):'**最近执行** 暂无记录，首轮结束后显示。');
  if(s.enabled){
   if(!cron)lines.push('最近 20 轮内暂无定时记录。首次启用可等一分钟后刷新，仍无记录请检查定时触发器。');
