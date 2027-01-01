@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards,promptNovelBible} from './community-novel.mjs';
 import {canUseNovel,canParticipateNovel,handleNovelCommand,handleNovelBranchButton,readNovelReviewSnapshot,readNovelReviewPage} from './community-novel-ui.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
+import {runNovelNextLinkTick,readNovelNextLink,nextChapterText} from './community-novel-next-link.mjs';
 import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema,FORUM_JSON_MAX_BYTES,splitPublishedText,readPublicationFloors,splitForumFloors} from './community-novel-forum.mjs';
 import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} from './community-novel-cast.mjs';
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
@@ -1546,4 +1547,70 @@ test('existing compact publication can append full Markdown floors only in its v
  await assert.rejects(publishNovelChapter(env,G,'soyo',1,mock,{appendFloors:true}),/mismatch/);assert.equal(sent.length,0);wrong=false;
  assert.equal((await publishNovelChapter(env,G,'soyo',1,mock,{appendFloors:true})).status,'published');assert.equal(sent.join(''),body);
  await publishNovelChapter(env,G,'soyo',1,mock,{appendFloors:true});assert.equal(sent.join(''),body);
+});
+
+const T2='567890123456789012',M2='678901234567890123',N1='789012345678901234',N2='890123456789012345';
+async function nextLinkFixture(){
+ const {env,sqlite}=await forumSetup(),db=env.CHAT_DB;await initPublicationSchema(db);
+ const insert=sqlite.prepare('INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?,?,?,?,?,?,?,0)');
+ insert.run(G,'soyo',1,F,'published',T,M);
+ return {env,db,sqlite,insert};
+}
+async function approveSecond(f){
+ const j=await queueNovelChapter(f.db,G,'soyo');complete(f.sqlite,j.jobId,make(2));await approveNovelChapter(f.db,G,'soyo',j.jobId,make(2));
+ f.insert.run(G,'soyo',2,F,'published',T2,M2);
+}
+function navMock({failPost=null,failPatch=null,legacy=false,wrongThread=false}={}){
+ let posts=0,patches=0,records=new Map(),mode={failPost,failPatch,legacy,wrongThread};
+ const fetcher=async(url,o)=>{
+  const path=url.split('/api/v10')[1],parts=path.split('/'),thread=parts[2];
+  if(!o.method){
+   if(parts.length===3)return Response.json({id:thread,guild_id:G,type:11,parent_id:mode.wrongThread?G:F});
+   const id=parts[4];
+   if(records.has(id)){const value=records.get(id);return Response.json(value);}
+   return Response.json({id,channel_id:thread,author:{bot:true},content:'原帖',components:mode.legacy?[{components:[{custom_id:'novel-public:read-1'}]}]:[]});
+  }
+  assert.equal(o.headers.Authorization,'Bot fake-token');const data=JSON.parse(o.body);assert.deepEqual(data.allowed_mentions,{parse:[]});assert.equal(data.flags,4);
+  if(o.method==='POST'){posts++;if(mode.failPost==='timeout')throw Error('timeout');if(mode.failPost===429)return new Response('',{status:429});const id=thread===T?N1:N2;const row={id,channel_id:thread,author:{bot:true},content:data.content};records.set(id,row);return Response.json(row);}
+  assert.equal(o.method,'PATCH');patches++;const id=parts[4];assert.equal(id,thread===T?N1:N2);const row={id,channel_id:thread,author:{bot:true},content:data.content};if(mode.failPatch==='lost'){records.set(id,row);throw Error('response lost');}if(mode.failPatch==='timeout')throw Error('timeout');records.set(id,row);return Response.json(row);
+ };
+ return {fetcher,records,mode,get posts(){return posts;},get patches(){return patches;}};
+}
+test('automatic last-floor navigation creates one footer then edits its exact message when the next chapter is published',async()=>{
+ const f=await nextLinkFixture(),mock=navMock();
+ assert.equal((await runNovelNextLinkTick({...f.env,COMMUNITY_NOVEL_PUBLISH_ENABLED:'0'},{fetcher:mock.fetcher})).status,'disabled');
+ // Concurrent scheduled invocations share a durable claim.
+ await Promise.all([runNovelNextLinkTick(f.env,{now:1000,fetcher:mock.fetcher}),runNovelNextLinkTick(f.env,{now:1000,fetcher:mock.fetcher})]);
+ assert.equal(mock.posts,1);assert.match(mock.records.get(N1).content,/当前已是最新章节/);
+ assert.equal((await readNovelNextLink(f.db,G,'soyo',1)).message_id,N1);
+ await runNovelNextLinkTick(f.env,{now:2000,fetcher:mock.fetcher});assert.equal(mock.posts,1);assert.equal(mock.patches,0);
+ await approveSecond(f);
+ await runNovelNextLinkTick(f.env,{now:3000,fetcher:mock.fetcher});
+ assert.equal(mock.posts,2);assert.equal(mock.patches,1);assert.equal(mock.records.get(N1).content,nextChapterText(G,T2));assert.match(mock.records.get(N2).content,/当前已是最新章节/);
+ assert.equal((await readNovelNextLink(f.db,G,'soyo',1)).linked_thread_id,T2);
+ await runNovelNextLinkTick(f.env,{now:4000,fetcher:mock.fetcher});assert.equal(mock.posts,2);assert.equal(mock.patches,1);
+});
+test('navigation waits for complete prose and verified original thread; legacy reader-only starter waits for migration',async()=>{
+ const f=await nextLinkFixture(),mock=navMock({legacy:true,wrongThread:true});
+ await runNovelNextLinkTick(f.env,{now:1000,fetcher:mock.fetcher});assert.equal(mock.posts,0);mock.mode.wrongThread=false;
+ await runNovelNextLinkTick(f.env,{now:2000,fetcher:mock.fetcher});assert.equal(mock.posts,0);
+ f.sqlite.prepare('INSERT INTO community_novel_publication_floors(guild_id,novel_id,chapter_no,thread_id,digest,total,next_index) VALUES(?,?,?,?,?,?,?)').run(G,'soyo',1,T,'hash',3,2);
+ await runNovelNextLinkTick(f.env,{now:3000,fetcher:mock.fetcher});assert.equal(mock.posts,0);
+ f.sqlite.prepare("UPDATE community_novel_publication_floors SET next_index=3 WHERE guild_id=? AND novel_id='soyo'").run(G);
+ await runNovelNextLinkTick(f.env,{now:4000,fetcher:mock.fetcher});assert.equal(mock.posts,1);
+});
+test('unknown next-navigation POST never repeats, whereas explicit 429 can recover at the next bounded tick',async()=>{
+ for(const mode of ['timeout',429]){
+  const f=await nextLinkFixture(),mock=navMock({failPost:mode});
+  await runNovelNextLinkTick(f.env,{now:1000,fetcher:mock.fetcher});assert.equal(mock.posts,1);
+  assert.equal((await readNovelNextLink(f.db,G,'soyo',1)).status,mode===429?'create_retry':'create_unknown');
+  mock.mode.failPost=null;await runNovelNextLinkTick(f.env,{now:1200,fetcher:mock.fetcher});assert.equal(mock.posts,1);
+  await runNovelNextLinkTick(f.env,{now:62000,fetcher:mock.fetcher});assert.equal(mock.posts,mode===429?2:1);
+ }
+});
+test('lost navigation edit response is reconciled in-place without reposting or an extra PATCH',async()=>{
+ const f=await nextLinkFixture(),mock=navMock();await runNovelNextLinkTick(f.env,{now:1000,fetcher:mock.fetcher});await approveSecond(f);
+ mock.mode.failPatch='lost';await runNovelNextLinkTick(f.env,{now:2000,fetcher:mock.fetcher});
+ assert.equal(mock.posts,2);assert.equal(mock.patches,1);assert.equal((await readNovelNextLink(f.db,G,'soyo',1)).status,'edit_unknown');
+ await runNovelNextLinkTick(f.env,{now:123000,fetcher:mock.fetcher});assert.equal(mock.posts,2);assert.equal(mock.patches,1);assert.equal((await readNovelNextLink(f.db,G,'soyo',1)).status,'created');
 });
