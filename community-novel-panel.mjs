@@ -7,6 +7,7 @@ import {listNovelProposals,isProposalWindowClosed} from './community-novel-propo
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
 import {initPublicationSchema,readNovelPublication,readPublicationFloors,publishNovelChapter,forumPayload} from './community-novel-forum.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
+import {readNovelNextLink} from './community-novel-next-link.mjs';
 import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 import {styleNovelSurface} from './community-novel-appearance.mjs';
 import {readManualRun} from './community-novel-manual-state.mjs';
@@ -380,7 +381,9 @@ async function renderPanel(env,i,action='home',arg='0'){
   if(p?.status==='published'){
    if(p.forum_id===env.COMMUNITY_NOVEL_FORUM_ID&&snow(p.thread_id))controls.unshift(row(link('阅读已发布章节','https://discord.com/channels/'+g+'/'+p.thread_id)));
    if(!floors&&p.forum_id===env.COMMUNITY_NOVEL_FORUM_ID&&snow(p.thread_id)&&forumPayload(chapter,'').floors.length)controls.unshift(row(button(i,'在原帖补发正文楼层','publish_floors',num,1)));
-   return base(header+'本章已有发布记录，不会重复创建帖子。',controls);
+   const nav=await readNovelNextLink(db,g,n,num);
+   const navState=({created:nav?.linked_thread_id?'已链接下一章':'已创建 · 等待下一章',creating:'发送中，禁止重复发楼',updating:'更新中',create_retry:'等待限流恢复',edit_retry:'等待限流恢复',create_unknown:'发送结果未知，禁止重发',edit_unknown:'等待核对已发导航',create_rejected:'发送被拒绝',edit_rejected:'链接更新被拒绝',blocked:'内容或范围异常'}[nav?.status]||'等待自动创建');
+   return base(header+'本章已有发布记录，不会重复创建帖子。\n追更导航：'+navState+(nav?.error?'（'+nav.error+'）':''),controls);
   }
   if(p?.status==='rejected'){
    controls.unshift(row(button(i,'解除明确失败锁','retry',num,2)));
