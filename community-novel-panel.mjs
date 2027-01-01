@@ -5,7 +5,7 @@ import {readNovelWork,readNovelDraft,recoverCompleteNovelDraft,listNovelChapters
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals,isProposalWindowClosed} from './community-novel-proposals.mjs';
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
-import {initPublicationSchema,readNovelPublication,readPublicationFloors,publishNovelChapter,forumPayload} from './community-novel-forum.mjs';
+import {initPublicationSchema,readNovelPublication,readPublicationFloors,publishNovelChapter} from './community-novel-forum.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
 import {readNovelNextLink} from './community-novel-next-link.mjs';
 import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
@@ -380,14 +380,14 @@ async function renderPanel(env,i,action='home',arg='0'){
   const controls=[row(button(i,'刷新状态','publish',num),button(i,'返回发布列表','publish_list'))];
   if(p?.status==='published'){
    if(p.forum_id===env.COMMUNITY_NOVEL_FORUM_ID&&snow(p.thread_id))controls.unshift(row(link('阅读已发布章节','https://discord.com/channels/'+g+'/'+p.thread_id)));
-   if(!floors&&p.forum_id===env.COMMUNITY_NOVEL_FORUM_ID&&snow(p.thread_id)&&forumPayload(chapter,'').floors.length)controls.unshift(row(button(i,'在原帖补发正文楼层','publish_floors',num,1)));
+   if(!floors&&p.forum_id===env.COMMUNITY_NOVEL_FORUM_ID&&snow(p.thread_id)&&(chapter.body.length>5400||new TextEncoder().encode(chapter.body).length>8500))controls.unshift(row(button(i,'在原帖补发正文楼层','publish_floors',num,1)));
    const nav=await readNovelNextLink(db,g,n,num);
    const navState=({created:nav?.linked_thread_id?'已链接下一章':'已创建 · 等待下一章',creating:'发送中，禁止重复发楼',updating:'更新中',create_retry:'等待限流恢复',edit_retry:'等待限流恢复',create_unknown:'发送结果未知，禁止重发',edit_unknown:'等待核对已发导航',create_rejected:'发送被拒绝',edit_rejected:'链接更新被拒绝',blocked:'内容或范围异常'}[nav?.status]||'等待自动创建');
    return base(header+'本章已有发布记录，不会重复创建帖子。\n追更导航：'+navState+(nav?.error?'（'+nav.error+'）':''),controls);
   }
   if(p?.status==='rejected'){
    controls.unshift(row(button(i,'解除明确失败锁','retry',num,2)));
-   return base(header+'Discord 明确拒绝了发布请求。'+(p.error==='discord_http_413'?'请求体过大（413）。长文将按段落在原帖发布正文楼层。':'')+(p.thread_id?'已发布楼层保留，只会继续失败楼层。':'原稿完整保留；解除锁后须重新确认发布。'),controls);
+   return base(header+'Discord 明确拒绝了发布请求。'+(p.error==='discord_http_413'?'请求体过大（413）。正文将按段落在原帖发布楼层。':'')+(p.thread_id?'已发布楼层保留，只会继续失败楼层。':'原稿完整保留；解除锁后须重新确认发布。'),controls);
   }
   if(p?.status==='ready'){controls.unshift(row(button(i,'继续发布剩余楼层','publish_yes',num,4)));return base(header+'已明确解除失败锁，只继续未成功的楼层，不会另发新帖。',controls);}
   if(p)return base(header+'请求发送中或结果不明确，请核对真实论坛，不可盲目重试。',controls);
