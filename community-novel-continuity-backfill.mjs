@@ -131,7 +131,7 @@ async function commitCandidate(db,ctx,editor,token,candidate,{staged=null,job=nu
   ...events.map((e,i)=>db.prepare("INSERT INTO community_novel_clue_events(guild_id,novel_id,chapter_no,event_no,clue_no,job_id,state,label,normalized_label,question,evidence,created_at) SELECT ?,?,1,?,?,?,'introduced',?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novel_continuity_backfill_receipts WHERE guild_id=? AND novel_id=? AND chapter_no=1 AND source_job_id=? AND editor_id=? AND token=?) AND NOT EXISTS(SELECT 1 FROM community_novel_clue_events WHERE guild_id=? AND novel_id=? AND chapter_no=1 AND event_no=?)").bind(g,n,i+1,i+1,row.job_id,e.label,e.label.normalize('NFKC').toLowerCase().trim(),e.question,e.evidence,now,g,n,row.job_id,editor,token,g,n,i+1)),
   db.prepare("DELETE FROM community_novel_continuity_backfill_candidates WHERE guild_id=? AND novel_id=? AND editor_id=? AND token=? AND EXISTS(SELECT 1 FROM community_novel_continuity_backfill_receipts WHERE guild_id=? AND novel_id=? AND chapter_no=1 AND editor_id=? AND token=?)").bind(g,n,editor,token,g,n,editor,token)
  ]);
- if(r[0].meta?.changes!==1)return {status:'state_changed'};
+ if(r[0].meta?.changes!==1)return {status:'state_changed',blocking:true};
  if(r.slice(1,1+events.length).some(x=>x.meta?.changes!==1))throw Error('backfill_commit_invariant');
  return {status:skip?'skipped':'completed',blocking:false,chapter:1,count:events.length};
 }
