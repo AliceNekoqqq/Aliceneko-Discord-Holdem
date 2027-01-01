@@ -5,7 +5,7 @@ import {readNovelWork,readNovelDraft,recoverCompleteNovelDraft,listNovelChapters
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals,isProposalWindowClosed} from './community-novel-proposals.mjs';
 import {getNpc,isCastJobCurrent} from './community-novel-cast.mjs';
-import {initPublicationSchema,readNovelPublication} from './community-novel-forum.mjs';
+import {initPublicationSchema,readNovelPublication,readPublicationFloors,publishNovelChapter,forumPayload} from './community-novel-forum.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
 import {readForumProgress,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 import {styleNovelSurface} from './community-novel-appearance.mjs';
@@ -14,7 +14,7 @@ import {manualStartSnapshot,startManualEditor,readManualEditorStatus,formatManua
 import {writerDiagnosticConfig,runWriterDiagnostic,formatWriterDiagnostic,parseProbeRole,probeRoleLabels} from './community-novel-writer-diagnostics.mjs';
 import {continuityActions,continuityModal,renderContinuityPanel,submitContinuityForm} from './community-novel-continuity-panel.mjs';
 import {isReaderArchiveAction,isReaderArchiveInteraction,renderReaderArchivePanel,readerArchiveModalResponse,handleReaderArchiveInteraction} from './community-novel-reader-archive-panel.mjs';
-const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
+const publicationLabel=p=>({published:'已发布',sending:'发布中',rejected:'明确失败',ready:'待继续补楼',unknown:'结果未知'}[p?.status]||(p?'状态异常':'待发布'));
 const P='novel-panel:',uid=i=>i.member?.user?.id;
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
 const validPage=n=>Number.isSafeInteger(n)&&n>=1&&n<=100000;
@@ -41,7 +41,7 @@ function parse(i){
 }
 export function isNovelReviewClick(i){return i.type===3&&parse(i)?.action==='draft';}
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set([...continuityActions,'manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
+const editorActions=new Set([...continuityActions,'manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','publish_floors','publish_floors_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(action==='reader_page')return env.COMMUNITY_NOVEL_ENABLED==='1'&&i.guild_id===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&!i.member?.user?.bot;
@@ -375,21 +375,29 @@ async function renderPanel(env,i,action='home',arg='0'){
   const num=Number(i.data?.values?.[0]||arg);if(!validPage(num))return base('章节无效。',[back(i,'publish_list')]);
   const chapter=await readNovelChapter(db,g,n,num);
   if(!chapter)return base('未找到已审核章节。',[back(i,'publish_list')]);
-  const p=await readNovelPublication(db,g,n,num),header='## 第 '+num+' 章 · '+safe(chapter.title,100)+'\n状态：'+publicationLabel(p)+'\n\n';
+  const p=await readNovelPublication(db,g,n,num),floors=p?await readPublicationFloors(db,g,n,num):null,header='## 第 '+num+' 章 · '+safe(chapter.title,100)+'\n状态：'+publicationLabel(p)+(floors?'\n正文楼层：'+floors.next_index+'/'+floors.total:'')+'\n\n';
   const controls=[row(button(i,'刷新状态','publish',num),button(i,'返回发布列表','publish_list'))];
   if(p?.status==='published'){
    if(p.forum_id===env.COMMUNITY_NOVEL_FORUM_ID&&snow(p.thread_id))controls.unshift(row(link('阅读已发布章节','https://discord.com/channels/'+g+'/'+p.thread_id)));
-   return base(header+'本章已有发布记录，不会重复发送。',controls);
+   if(!floors&&p.forum_id===env.COMMUNITY_NOVEL_FORUM_ID&&snow(p.thread_id)&&forumPayload(chapter,'').floors.length)controls.unshift(row(button(i,'在原帖补发正文楼层','publish_floors',num,1)));
+   return base(header+'本章已有发布记录，不会重复创建帖子。',controls);
   }
   if(p?.status==='rejected'){
    controls.unshift(row(button(i,'解除明确失败锁','retry',num,2)));
-   return base(header+'Discord 明确拒绝了发布请求。'+(p.error==='discord_http_413'?'请求体过大（413）。长文将采用轻量帖子及原文分页。':'')+'原稿完整保留；解除锁后须重新确认发布。',controls);
+   return base(header+'Discord 明确拒绝了发布请求。'+(p.error==='discord_http_413'?'请求体过大（413）。长文将按段落在原帖发布正文楼层。':'')+(p.thread_id?'已发布楼层保留，只会继续失败楼层。':'原稿完整保留；解除锁后须重新确认发布。'),controls);
   }
+  if(p?.status==='ready'){controls.unshift(row(button(i,'继续发布剩余楼层','publish_yes',num,4)));return base(header+'已明确解除失败锁，只继续未成功的楼层，不会另发新帖。',controls);}
   if(p)return base(header+'请求发送中或结果不明确，请核对真实论坛，不可盲目重试。',controls);
   if(!await isCastJobCurrent(db,g,n,chapter.job_id))return base(header+'人物演绎授权已变化，当前稿件暂停发布，请回到审稿处理。',controls);
   if(env.COMMUNITY_NOVEL_PUBLISH_ENABLED!=='1'||!env.BOT_TOKEN||!snow(env.COMMUNITY_NOVEL_FORUM_ID))return base(header+'公开发布尚未启用或未完成配置。',controls);
   controls.unshift(row(button(i,'确认发布','publish_yes',num,4)));
   return base(header+'确认后将向配置的真实论坛发送本章。',controls);
+ }
+ if(action==='publish_floors')return confirm(i,'在第 '+arg+' 章已发布的原帖补发完整正文楼层？不会新建帖子或重复已经完成的楼层。','publish_floors_yes',arg,'publish_list');
+ if(action==='publish_floors_yes'){
+  if(!validPage(Number(arg)))return base('章节无效。',[back(i,'publish_list')]);
+  const r=await publishNovelChapter(env,g,n,Number(arg),fetch,{appendFloors:true});
+  return base(r.status==='published'?'正文楼层已发布或此前已经完成。':'正文楼层发布状态：'+publicationLabel(r)+'。'+(r.error||'')+'。请查看发布管理；结果不明禁止重试。',[back(i,'publish_list')]);
  }
  if(action==='publish_yes')return result(env,i,'发布',{'章节':Number(arg)},'publish_list');
  if(action==='retry'){

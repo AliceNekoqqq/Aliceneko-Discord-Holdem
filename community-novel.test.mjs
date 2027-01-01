@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,parseChapter,SOYO_STARTER,listNovelRewards,promptNovelBible} from './community-novel.mjs';
 import {canUseNovel,canParticipateNovel,handleNovelCommand,handleNovelBranchButton,readNovelReviewSnapshot,readNovelReviewPage} from './community-novel-ui.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
-import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema,FORUM_JSON_MAX_BYTES,splitPublishedText} from './community-novel-forum.mjs';
+import {publishNovelChapter,resetRejectedPublication,forumPayload,initPublicationSchema,FORUM_JSON_MAX_BYTES,splitPublishedText,readPublicationFloors,splitForumFloors} from './community-novel-forum.mjs';
 import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} from './community-novel-cast.mjs';
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
@@ -1490,17 +1490,19 @@ test('length-marked reviews never bypass strict pass, current authorization or a
 });
 
 
-test('413 long-chapter retry uses one compact JSON forum starter; published-scoped mobile reader returns every original character',async()=>{
+test('413 long-chapter retry creates one starter followed by ordered Markdown floors; backup reader returns every original character',async()=>{
  const {db,sqlite}=setup();await createNovel(db,G,'soyo');const j=await queueNovelChapter(db,G,'soyo');
  const body='序幕。🌙\n'+('雨声铺满街道，苏幽璃停下思考。\n'.repeat(400))+'尾声。';
  const raw=JSON.stringify({...JSON.parse(make(1)),body});complete(sqlite,j.jobId,raw);await approveNovelChapter(db,G,'soyo',j.jobId,raw);
  const env={CHAT_DB:db,BOT_TOKEN:'fake-token',COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F};
- let posts=0,request;const fetcher=async(url,o)=>{if(!o.method)return Response.json({id:F,guild_id:G,type:15});posts++;request=JSON.parse(o.body);assert.equal(o.headers['Content-Type'],'application/json');assert.ok(new TextEncoder().encode(o.body).length<=FORUM_JSON_MAX_BYTES);assert.equal(request.message.attachments,undefined);return posts===1?new Response('',{status:413}):Response.json({id:T,parent_id:F,message:{id:M}});};
+ let posts=0,request,received=[];const fetcher=async(url,o)=>{if(!o.method)return Response.json({id:F,guild_id:G,type:15});assert.equal(o.headers['Content-Type'],'application/json');assert.ok(new TextEncoder().encode(o.body).length<=FORUM_JSON_MAX_BYTES);
+ if(url.endsWith('/messages')){const data=JSON.parse(o.body);assert.ok(data.content.length<=2000);assert.deepEqual(data.allowed_mentions,{parse:[]});received.push(data.content.replace(/^\*\*正文 · \d+\/\d+\*\*\n\n/,''));return Response.json({id:M,channel_id:T});}
+ posts++;request=JSON.parse(o.body);assert.equal(request.message.attachments,undefined);return posts===1?new Response('',{status:413}):Response.json({id:T,parent_id:F,message:{id:M}});};
  const first=await publishNovelChapter(env,G,'soyo',1,fetcher,{includeBranchOptions:true});assert.equal(first.status,'rejected');assert.equal(first.error,'discord_http_413');
  const i={type:3,guild_id:G,channel_id:T,message:{id:M},member:{user:{id:M}},data:{custom_id:'novel-public:read-1'}};
  assert.equal(await readPublishedChapterPage(env,i,1,1,{starter:true}),null);
  await publishNovelChapter(env,G,'soyo',1,fetcher);assert.equal(posts,1);assert.equal(await resetRejectedPublication(env,G,'soyo',1),true);
- const published=await publishNovelChapter(env,G,'soyo',1,fetcher,{includeBranchOptions:true});assert.equal(published.status,'published');assert.equal(posts,2);
+ const published=await publishNovelChapter(env,G,'soyo',1,fetcher,{includeBranchOptions:true});assert.equal(published.status,'published');assert.equal(posts,2);assert.equal(received.join(''),body);assert.equal((await readPublicationFloors(db,G,'soyo',1)).next_index,received.length);
  assert.deepEqual(request.message.components.flatMap(r=>r.components).map(c=>c.custom_id),['novel-public:read-1','novel-branch:2:1','novel-branch:2:2','novel-branch:2:3']);
  assert.equal(await readPublishedChapterPage(env,{...i,message:{id:F}},1,1,{starter:true}),null);assert.equal(await readPublishedChapterPage(env,{...i,channel_id:F},1,1,{starter:true}),null);
  assert.equal(await readPublishedChapterPage(env,{...i,guild_id:F},1,1,{starter:true}).catch(()=>null),null);
@@ -1510,4 +1512,38 @@ test('413 long-chapter retry uses one compact JSON forum starter; published-scop
  assert.equal(combined,body);assert.equal((await readNovelChapter(db,G,'soyo',1)).body,body);
  const denied=await rawHandleNovelPublicInteraction(env,{...i,message:{id:F}});assert.doesNotMatch(denied.content,/序幕/);assert.notEqual(denied.embeds?.[0]?.description,splitPublishedText(body)[0]);
  const other=await rawHandleNovelPanelInteraction(env,{...i,member:{user:{id:F}},data:{custom_id:'novel-panel:'+M+':reader_page:1-1'}});assert.doesNotMatch(other.content,/序幕/);
+});
+
+test('long chapter floor rejection resumes only the next unposted floor; unknown floor stays locked and duplicate clicks never repost',async()=>{
+ for(const mode of ['rejected','unknown']){
+  const {db,sqlite}=setup();await createNovel(db,G,'soyo');const j=await queueNovelChapter(db,G,'soyo');
+  const body=('**系统奖励**\n'+('雨声铺满街道，苏幽璃停下思考。🌙\n'.repeat(50))+'\n').repeat(6);
+  const raw=JSON.stringify({...JSON.parse(make(1)),body});complete(sqlite,j.jobId,raw);await approveNovelChapter(db,G,'soyo',j.jobId,raw);
+  const env={CHAT_DB:db,BOT_TOKEN:'fake-token',COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F};
+  let starters=0,calls=0,sent=[];
+  const mock=async(url,o)=>{
+   if(!o.method)return Response.json(url.endsWith('/'+T)?{id:T,guild_id:G,parent_id:F,type:11}:{id:F,guild_id:G,type:15});
+   if(url.endsWith('/threads')){starters++;return Response.json({id:T,parent_id:F,message:{id:M}});}
+   assert.ok(url.endsWith('/'+T+'/messages'));calls++;
+   if(calls===2){if(mode==='unknown')throw Error('timeout');return new Response('',{status:429});}
+   sent.push(JSON.parse(o.body).content.replace(/^\*\*正文 · \d+\/\d+\*\*\n\n/,''));return Response.json({id:M,channel_id:T});
+  };
+  const failed=await publishNovelChapter(env,G,'soyo',1,mock);assert.equal(failed.status,mode);assert.equal(failed.thread_id,T);
+  assert.equal((await readPublicationFloors(db,G,'soyo',1)).next_index,1);
+  await publishNovelChapter(env,G,'soyo',1,mock);assert.equal(calls,2);assert.equal(starters,1);
+  assert.equal(await resetRejectedPublication(env,G,'soyo',1),mode==='rejected');
+  if(mode==='rejected'){const r=await publishNovelChapter(env,G,'soyo',1,mock);assert.equal(r.status,'published');assert.equal(sent.join(''),body);assert.equal(starters,1);await publishNovelChapter(env,G,'soyo',1,mock);assert.equal(sent.length,splitForumFloors(body).length);}
+  else{await publishNovelChapter(env,G,'soyo',1,mock);assert.equal(calls,2);}
+ }
+});
+test('existing compact publication can append full Markdown floors only in its verified original thread',async()=>{
+ const {db,sqlite}=setup();await createNovel(db,G,'soyo');const j=await queueNovelChapter(db,G,'soyo');
+ const body='**正文**\n'+('正文保留。🌙\n'.repeat(850));const raw=JSON.stringify({...JSON.parse(make(1)),body});complete(sqlite,j.jobId,raw);await approveNovelChapter(db,G,'soyo',j.jobId,raw);
+ const env={CHAT_DB:db,BOT_TOKEN:'fake-token',COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_PUBLISH_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:G,COMMUNITY_NOVEL_FORUM_ID:F};
+ await initPublicationSchema(db);sqlite.prepare("INSERT INTO community_novel_publications(guild_id,novel_id,chapter_no,forum_id,status,thread_id,message_id,updated_at) VALUES(?,?,?,?,?,?,?,0)").run(G,'soyo',1,F,'published',T,M);
+ let sent=[],wrong=true;
+ const mock=async(url,o)=>{if(!o.method){if(url.endsWith('/messages/'+M))return Response.json({id:M,channel_id:T,components:[{components:[{custom_id:'novel-public:read-1'}]}]});return Response.json({id:T,parent_id:wrong?T:F,guild_id:G,type:11});}assert.ok(url.endsWith('/'+T+'/messages'));sent.push(JSON.parse(o.body).content.replace(/^\*\*正文 · \d+\/\d+\*\*\n\n/,''));return Response.json({id:M,channel_id:T});};
+ await assert.rejects(publishNovelChapter(env,G,'soyo',1,mock,{appendFloors:true}),/mismatch/);assert.equal(sent.length,0);wrong=false;
+ assert.equal((await publishNovelChapter(env,G,'soyo',1,mock,{appendFloors:true})).status,'published');assert.equal(sent.join(''),body);
+ await publishNovelChapter(env,G,'soyo',1,mock,{appendFloors:true});assert.equal(sent.join(''),body);
 });
