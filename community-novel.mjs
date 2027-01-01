@@ -11,6 +11,7 @@ import {deltaReference,fitGameReference} from './community-novel-delta-reference
 import {groupChatCameos} from './community-novel-cameo-policy.mjs';
 import {MANUAL_SCHEMA,MANUAL_MATCH,readManualRun,buildManualPlanBrief} from './community-novel-manual-state.mjs';
 
+import {initOutlineAutomationSchema,outlineAutomationBlockGuard} from './community-novel-outline-automation.mjs';
 import {CONTINUITY_SCHEMA,CONTINUITY_REQUIREMENTS,candidateForeshadowing,loadWriterContinuity,prepareForeshadowingApproval,trimContinuityForBudget} from './community-novel-continuity.mjs';
 
 const SCHEMA=[MANUAL_SCHEMA,...CONTINUITY_SCHEMA,
@@ -75,7 +76,7 @@ export function buildNovelBrief(work,previous,directive='',approved=[],roster={a
  if(serialized.length>limit){const fitted=fitGameReference(brief,gameHints,limit);if(!fitted)throw Error('novel_context_budget_exceeded');serialized=JSON.stringify(fitted);}
  return serialized;
 }
-export async function initNovelSchema(db){await db.batch([WRITING_SCHEMA,...SCHEMA].map(sql=>db.prepare(sql)));await initProposalSchema(db);await initCastSchema(db);await initBranchSchema(db);}
+export async function initNovelSchema(db){await db.batch([WRITING_SCHEMA,...SCHEMA].map(sql=>db.prepare(sql)));await initProposalSchema(db);await initCastSchema(db);await initBranchSchema(db);await initOutlineAutomationSchema(db);}
 const getWork=(db,guild,id)=>db.prepare('SELECT * FROM community_novels WHERE guild_id=? AND id=?').bind(identifier(guild),identifier(id)).first();
 export async function createNovel(db,guild,id,bible=SOYO_STARTER){
  identifier(guild);identifier(id);
@@ -111,8 +112,10 @@ export async function queueNovelChapter(db,guild,id,directive='',{maxChapter,exp
  if(manualEditor){brief=JSON.stringify({...JSON.parse(brief),manual_editor:true});if(brief.length>24000)throw Error('manual_plan_context_budget');}
  const dailyGuard=manualEditor?" AND NOT EXISTS(SELECT 1 FROM community_novel_daily_runs WHERE guild_id=? AND novel_id=? AND status='active') AND (SELECT COUNT(*) FROM community_novel_cast_jobs WHERE guild_id=? AND novel_id=?)=?":'';
  const dailyArgs=manualEditor?[guild,id,guild,id,expectedJobCount]:[];
+ // A multi-chapter daily batch fixes its outline at claim time; only new manual/unbatched jobs must cross the automation guard.
+ const longGuard=maxChapter===undefined?outlineAutomationBlockGuard(guild,id,w.chapter_no):{sql:'',args:[]};
  const result=await db.batch([
-  db.prepare("INSERT INTO ai_writing_jobs(id,brief,status,created_at,updated_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job IS NULL) AND (SELECT COUNT(*) FROM community_novel_proposals WHERE guild_id=? AND novel_id=? AND chapter_no=?)=? AND NOT EXISTS(SELECT 1 FROM community_novel_proposals WHERE guild_id=? AND novel_id=? AND chapter_no=? AND status='open') AND COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)=? AND NOT EXISTS(SELECT 1 FROM community_novel_branch_polls WHERE guild_id=? AND novel_id=? AND chapter_no=? AND status<>'settled') AND (SELECT COUNT(*) FROM community_novel_branch_polls WHERE guild_id=? AND novel_id=? AND chapter_no=?)=?"+dailyGuard+continuity.guard.sql).bind(jobId,brief,manualEditor?'planning':'queued',now,now,guild,id,w.chapter_no,guild,id,w.chapter_no+1,proposals.length,guild,id,w.chapter_no+1,guild,id,roster.version,guild,id,w.chapter_no+1,guild,id,w.chapter_no+1,poll?1:0,...dailyArgs,...continuity.guard.args),
+  db.prepare("INSERT INTO ai_writing_jobs(id,brief,status,created_at,updated_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job IS NULL) AND (SELECT COUNT(*) FROM community_novel_proposals WHERE guild_id=? AND novel_id=? AND chapter_no=?)=? AND NOT EXISTS(SELECT 1 FROM community_novel_proposals WHERE guild_id=? AND novel_id=? AND chapter_no=? AND status='open') AND COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0)=? AND NOT EXISTS(SELECT 1 FROM community_novel_branch_polls WHERE guild_id=? AND novel_id=? AND chapter_no=? AND status<>'settled') AND (SELECT COUNT(*) FROM community_novel_branch_polls WHERE guild_id=? AND novel_id=? AND chapter_no=?)=?"+dailyGuard+continuity.guard.sql+longGuard.sql).bind(jobId,brief,manualEditor?'planning':'queued',now,now,guild,id,w.chapter_no,guild,id,w.chapter_no+1,proposals.length,guild,id,w.chapter_no+1,guild,id,roster.version,guild,id,w.chapter_no+1,guild,id,w.chapter_no+1,poll?1:0,...dailyArgs,...continuity.guard.args,...longGuard.args),
   db.prepare('INSERT INTO community_novel_cast_jobs(job_id,guild_id,novel_id,version) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=?)').bind(jobId,guild,id,roster.version,jobId),
   db.prepare('UPDATE community_novels SET pending_job=? WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job IS NULL AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=?)').bind(jobId,guild,id,w.chapter_no,jobId),
   ...(manualEditor?[

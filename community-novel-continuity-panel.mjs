@@ -4,9 +4,14 @@ import {canUseNovel} from './community-novel-ui.mjs';
 import {readNovelWork} from './community-novel.mjs';
 import {readDailyStatus} from './community-novel-daily.mjs';
 import {readCastSnapshot} from './community-novel-cast.mjs';
+import {initOutlineAutomationSchema,readOutlineAutomation,setOutlineAutomation,readOutlineAttempt,commitOutlineAttempt,cancelOutlineAttempt} from './community-novel-outline-automation.mjs';
+import {readHistoricalBackfillStatus,confirmHistoricalBackfillAttempt,rejectHistoricalBackfillAttempt} from './community-novel-continuity-backfill.mjs';
 import {readContinuitySetting,setContinuitySetting,readApprovedOutline,stageOutlineCandidate,confirmOutlineCandidate,cancelOutlineCandidate,readForeshadowingLedger,readForeshadowingHistory} from './community-novel-continuity.mjs';
 
-export const continuityActions=['long_arc','long_outline','long_new','long_book','long_edit','long_append','long_new_submit','long_book_submit','long_edit_submit','long_append_submit','long_confirm','long_cancel','long_clues_mode','long_toggle','long_toggle_yes','long_clues','long_history'];
+export const continuityActions=['long_arc','long_outline','long_new','long_book','long_edit','long_append','long_new_submit','long_book_submit','long_edit_submit','long_append_submit','long_confirm','long_cancel','long_clues_mode','long_toggle','long_toggle_yes','long_clues','long_history','long_auto','long_auto_toggle','long_auto_yes','long_candidate','long_cand_confirm','long_cand_yes','long_cand_cancel','long_cand_cancel_yes','long_backfill','long_bf_confirm','long_bf_yes','long_bf_skip','long_bf_skip_yes'];
+const autoStatus={running:'AI 策划中',candidate:'待人工确认',ready_auto:'待自动保存',unchanged:'无需调整',committed:'已保存',failed:'模型或状态异常，未改动大纲',rejected:'已拒绝，未改动大纲'};
+const candidateRef=a=>String(a.basis_chapter)+'_'+String(a.job_id).replace(/^novel-outline-/,'');
+const parseCandidateRef=s=>/^(\d{1,6})_([a-f0-9-]{36})(?:_(\d{1,2}))?$/.exec(String(s));
 const modes={open:'未回收',resolved:'已回收'},states={introduced:'已引入',active:'推进中',resolved:'已回收'};
 const clip=(v,n)=>{let s=String(v??'').slice(0,n);return /[\uD800-\uDBFF]$/.test(s)?s.slice(0,-1):s;};
 const short=(v,n)=>String(v??'').length>n?clip(v,n-1)+'…':String(v??'');
@@ -44,12 +49,85 @@ export async function renderContinuityPanel(env,i,action,arg,h){
  const db=env.CHAT_DB,[g,n]=scope(i);
  try{
   const w=await readNovelWork(db,g,n);if(!w)return base('先在编辑控制台初始化作品。',[back(i,'editor')]);
-  const [setting,record]=await Promise.all([readContinuitySetting(db,g,n),readApprovedOutline(db,g,n)]);
+  await initOutlineAutomationSchema(db);
+  const [setting,record,automation]=await Promise.all([readContinuitySetting(db,g,n),readApprovedOutline(db,g,n),readOutlineAutomation(db,g,n)]);
   const busy=!!w.pending_job,revision=record?.revision??0,token=editToken(revision,w.chapter_no);
   if(action==='long_arc'){
-   return base('## 长篇档案 · 私密\n伏笔与长篇规划接入：'+(setting.enabled?'已启用':'未启用')+'\n'+(record?'已批准大纲 v'+record.revision+' · '+record.outline.volumes.length+' 卷':'尚未配置全书/卷大纲，写稿不受影响。')+'\n累计审核 '+w.chapter_no+' 章'+(busy?' · 当前有待处理稿件，暂不可更改追踪/大纲。':'')+'\n\n大纲是可调整的未来方向，服从已审核剧情、授权与群友决议。只有明确启用后，新写稿才会携带这些私密资料；不会变更旧稿、日更或发布。',[
+   const attempt=automation.enabled?await readOutlineAttempt(db,g,n,{basisChapter:w.chapter_no}):null;
+   return base('## 长篇档案 · 私密\nAI 长线自动维护：'+(automation.enabled?'已启用':'未启用')+(attempt?' · '+(autoStatus[attempt.status]||'处理中'):'')+'\n伏笔与长篇规划接入：'+(setting.enabled?'已启用':'未启用')+'\n'+(record?'已批准大纲 v'+record.revision+' · '+record.outline.volumes.length+' 卷':'尚未配置全书/卷大纲，写稿不受影响。')+'\n累计审核 '+w.chapter_no+' 章'+(busy?' · 当前有待处理稿件，暂不可更改追踪/大纲。':'')+'\n\n大纲是可调整的未来方向，服从已审核剧情、授权与群友决议。只有明确启用后，新写稿才会携带这些私密资料；不会变更旧稿、日更或发布。',[
     row(button(i,'全书/卷大纲','long_outline',1,1),button(i,'伏笔账本','long_clues','open_1',1)),
+    row(button(i,'AI 长线自动化','long_auto',0,1),button(i,'大纲候选','long_candidate',0,2,!attempt||attempt.status!=='candidate')),
     row(button(i,setting.enabled?'暂停追踪':'启用追踪','long_toggle',Number(!setting.enabled)+'_'+setting.revision+'_'+w.chapter_no,setting.enabled?2:1,busy),button(i,'返回控制台','editor'))
+   ]);
+  }
+  if(action==='long_auto'){
+   const attempt=await readOutlineAttempt(db,g,n,{basisChapter:w.chapter_no}),history=await readHistoricalBackfillStatus(db,g,n);
+   const historyLabel=history?.blocking?'待处理（点进伏笔补录）':history?.status==='completed'?'已完成'+(Number.isInteger(history.count)?' · '+history.count+' 条':''):history?.status==='skipped'?'已跳过':history?.status==='not_applicable'?'旧章无法按当前证据规则补录':'暂无待处理';
+   return base('## AI 长线自动化 · 私密\n自动维护：'+(automation.enabled?'开启':'关闭')+'\n追踪：'+(setting.enabled?'开启':'关闭')+'\n大纲：'+(record?'v'+record.revision:'未配置')+'\n首章伏笔：'+historyLabel+'\n当前规划：'+(attempt?(autoStatus[attempt.status]||'处理中'):'尚未开始')+'\n\n首份大纲及重大剧情调整需要你确认；安全的未来情节调整和追加新卷自动保存，已完成卷不改写。计划失败不会覆盖已批准大纲或重复请求。',[
+    row(button(i,'刷新状态','long_auto'),button(i,'查看候选','long_candidate',0,1,!attempt||attempt.status!=='candidate'),button(i,'首章伏笔补录','long_backfill',0,history?.blocking?1:2)),
+    row(button(i,automation.enabled?'暂停 AI 长线':'启用 AI 长线','long_auto_toggle',Number(!automation.enabled)+'_'+automation.revision+'_'+w.chapter_no,automation.enabled?2:1,busy||(!automation.enabled&&!setting.enabled))),
+    row(button(i,'返回长篇档案','long_arc'))
+   ]);
+  }
+  if(['long_backfill','long_bf_confirm','long_bf_yes','long_bf_skip','long_bf_skip_yes'].includes(action)){
+   const history=await readHistoricalBackfillStatus(db,g,n),ref=arg==='0'?null:/^([a-zA-Z0-9-]{1,40})(?:_(\d{1,2}))?$/.exec(String(arg));
+   if(arg!=='0'&&(!ref||ref[1]!==history?.candidateRef))return base('这份伏笔候选已经变化，请重新打开。',[back(i,'long_auto')]);
+   const ready=!!history?.candidateRef&&['ready','failure','ready_auto','human_review'].includes(history.status),events=history?.events??[];
+   if(action==='long_bf_confirm'&&ready&&events.length)return confirm(i,'保存这份基于第一章原句的待回收伏笔？不会更改原文，也不会把尚未揭晓的内容当作既定事实。','long_bf_yes',history.candidateRef,'long_auto');
+   if(action==='long_bf_skip'&&ready)return confirm(i,'跳过此次历史补录？原文和既有伏笔均保留，不会自动重新请求模型。','long_bf_skip_yes',history.candidateRef,'long_auto');
+   if(action==='long_bf_yes'||action==='long_bf_skip_yes'){
+    if(!ready||!ref)return base('没有可确认的补录候选。',[back(i,'long_auto')]);
+    const fn=action==='long_bf_yes'?confirmHistoricalBackfillAttempt:rejectHistoricalBackfillAttempt;
+    const done=await fn(db,g,n,{jobId:history.jobId??null,candidateRef:history.candidateRef,editorApproved:true,editorId:i.member.user.id});
+    if(!['completed','skipped','already_applied'].includes(done?.status))return base('补录状态已改变，请刷新。原文未改动。',[back(i,'long_auto')]);
+    return base(action==='long_bf_yes'?'已处理第一章历史伏笔，长线大纲策划将继续。':'已跳过历史补录，长线大纲策划将继续。',[back(i,'long_auto')]);
+   }
+   if(!ready)return base('## 第一章伏笔补录\n'+(history?.blocking?'系统正在处理或等待模型。':history?.status==='not_applicable'?'旧章未满足精确归档证据要求，本次不自动补录；后续新章仍可追踪。':history?.status==='completed'?'已完成历史补录。':history?.status==='skipped'?'已明确跳过本次补录。':'暂无待人工处理的补录。')+'\n原文及既有档案不会被改动。',[row(button(i,'刷新状态','long_backfill'),button(i,'返回长线自动化','long_auto'))]);
+   const pages=Math.max(1,Math.ceil(events.length/2)),page=ref?.[2]?pageNum(ref[2]):1;if(!page||page>pages)return base('候选页码无效。',[back(i,'long_auto')]);
+   const nav=[];if(page>1)nav.push(button(i,'上一页','long_backfill',history.candidateRef+'_'+(page-1)));if(page<pages)nav.push(button(i,'下一页','long_backfill',history.candidateRef+'_'+(page+1)));
+   const lines=events.slice((page-1)*2,page*2).map(v=>'**'+v.label+'**\n待揭晓：'+v.question+'\n原文：「'+v.evidence+'」').join('\n\n');
+   return base('## 首章伏笔补录 · 第 '+page+'/'+pages+' 页\n'+(lines||'模型没有可保存的明确候选。你可以跳过本次补录后继续长线生成。')+'\n\n仅记录原句支持的未解问题，不改变正文。',[
+    ...(nav.length?[row(...nav)]:[]),
+    row(button(i,'确认全部伏笔','long_bf_confirm',history.candidateRef,1,!events.length),button(i,'跳过本次','long_bf_skip',history.candidateRef,2),button(i,'返回','long_auto'))
+   ]);
+  }
+  if(action==='long_auto_toggle'||action==='long_auto_yes'){
+   const m=/^([01])_(\d{1,6})_(\d{1,6})$/.exec(arg);if(!m)return base('设置确认已失效。',[back(i,'long_auto')]);
+   const desired=m[1]==='1',rev=Number(m[2]),chapter=Number(m[3]);
+   if(busy||automation.revision!==rev||w.chapter_no!==chapter||automation.enabled===desired||desired&&!setting.enabled)return base('状态已变化或伏笔追踪尚未启用，请重新打开。',[back(i,'long_auto')]);
+   if(action==='long_auto_toggle')return confirm(i,desired?'启用 AI 长线维护：系统使用独立策划模型生成历史伏笔候选和未来大纲。首份及重大修改需你确认，安全调整自动保存。不会更改旧正文或发布稿件。':'暂停后，不再自动创建或保存长篇计划；已批准大纲和伏笔继续保留。','long_auto_yes',arg,'long_auto');
+   await readDailyStatus(db,g,n);
+   const changed=await setOutlineAutomation(db,g,n,{enabled:desired,editorApproved:true,expectedRevision:rev,expectedChapter:chapter});
+   return base(changed.enabled?'已启用 AI 长线维护。定时任务将生成候选，请在此刷新查看。':'已暂停 AI 长线维护，历史档案保留。',[back(i,'long_auto')]);
+  }
+  if(['long_candidate','long_cand_confirm','long_cand_yes','long_cand_cancel','long_cand_cancel_yes'].includes(action)){
+   const ref=arg==='0'?null:parseCandidateRef(arg),basis=ref?Number(ref[1]):w.chapter_no;
+   if((arg!=='0'||action!=='long_candidate')&&!ref)return base('候选编号无效。',[back(i,'long_auto')]);
+   const attempt=await readOutlineAttempt(db,g,n,{basisChapter:basis});
+   if(!attempt||attempt.status!=='candidate'||basis!==w.chapter_no||ref&&attempt.job_id!=='novel-outline-'+ref[2])return base('当前没有可确认的候选，或候选已失效。',[back(i,'long_auto')]);
+   const key=candidateRef(attempt),candidate=JSON.parse(attempt.outline_json);
+   if(action==='long_cand_confirm')return confirm(i,'确认整份大纲（共 '+candidate.volumes.length+' 卷）作为未来参考？此操作不修改批准正文、真实授权或已结算投票。','long_cand_yes',key,'long_auto');
+   if(action==='long_cand_cancel')return confirm(i,'拒绝该候选？既有正式大纲不变，此次模型任务不会自动重试。','long_cand_cancel_yes',key,'long_auto');
+   if(action==='long_cand_yes'||action==='long_cand_cancel_yes'){
+    const roster=await readCastSnapshot(db,g,n);await readDailyStatus(db,g,n);
+    if(action==='long_cand_yes'){
+     await commitOutlineAttempt(db,g,n,{basisChapter:basis,jobId:attempt.job_id,editorApproved:true,excluded:roster.excluded});
+     return base('已确认长期大纲。后续日更将参考该版本，自动继续安全维护。',[row(button(i,'查看正式大纲','long_outline',1),button(i,'返回长篇档案','long_arc'))]);
+    }
+    await cancelOutlineAttempt(db,g,n,{basisChapter:basis,jobId:attempt.job_id,editorApproved:true});
+    return base('已拒绝候选，正式大纲未改变。',[back(i,'long_auto')]);
+   }
+   // Every field is available exactly as staged; split long beat lists so Discord never clips them.
+   const pages=[['全书方向',candidate.book_goal],...candidate.volumes.flatMap(v=>[
+    ['第 '+v.number+' 卷 · '+v.title,'第 '+v.start_chapter+'–'+v.end_chapter+' 章\n方向：'+v.goal+(v.beats.length?'\n节拍：\n'+v.beats.slice(0,4).map(b=>'· '+b).join('\n'):'\n暂无节拍')],
+    ...(v.beats.length>4?[['第 '+v.number+' 卷 · 后续节拍',v.beats.slice(4).map(b=>'· '+b).join('\n')]]:[])
+   ])];
+   const page=ref?.[3]?pageNum(ref[3]):1;if(!page||page>pages.length)return base('候选页码无效。',[back(i,'long_auto')]);
+   const nav=[];if(page>1)nav.push(button(i,'上一页','long_candidate',key+'_'+(page-1)));if(page<pages.length)nav.push(button(i,'下一页','long_candidate',key+'_'+(page+1)));
+   // Confirm token binds exact persisted candidate, including chapter basis and job ID.
+   return base('## AI 大纲候选 · 第 '+page+'/'+pages.length+' 页\n**'+pages[page-1][0]+'**\n'+pages[page-1][1]+'\n\n待确认 · 基于第 '+basis+' 章。仅为未来安排。',[
+    ...(nav.length?[row(...nav)]:[]),
+    row(button(i,'确认整份大纲','long_cand_confirm',key,1),button(i,'拒绝候选','long_cand_cancel',key,4),button(i,'返回','long_auto'))
    ]);
   }
   if(action==='long_toggle'||action==='long_toggle_yes'){
@@ -65,7 +143,8 @@ export async function renderContinuityPanel(env,i,action,arg,h){
   }
   if(action==='long_outline'){
    if(!record)return base('## 全书/卷大纲 · 暂无\n不必一次填完整本书。先设置全书方向和首卷范围，之后可追加未来卷。\n\n参考思路（不是已定剧情）：\n· 全书方向：从失踪趣事切入，逐步揭开虚构系统规则与代价。\n· 首卷：建立群友熟悉的身份与系统反差，保留长期悬念。\n· 篇幅：例如首卷到第12章，可按实际剧情调整。',[
-    row(button(i,'新建首卷','long_new',token,1,busy),button(i,'返回长篇档案','long_arc'))
+    row(button(i,'AI 大纲候选','long_candidate',0,1),button(i,'新建首卷','long_new',token,2,busy)),
+    row(button(i,'AI 自动化状态','long_auto'),button(i,'返回长篇档案','long_arc'))
    ]);
    const page=pageNum(arg);if(!page||page>record.outline.volumes.length)return base('卷页码已经变化。',[row(button(i,'回到首卷','long_outline',1),button(i,'返回长篇档案','long_arc'))]);
    const v=record.outline.volumes[page-1],finished=v.end_chapter<=w.chapter_no;
