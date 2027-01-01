@@ -1,6 +1,6 @@
 // Private, owner-bound novel navigation using native Discord components.
 import {canUseNovel,canParticipateNovel,canManageOwnCard,handleNovelCommand,readNovelReviewPage,branchText,cardText} from './community-novel-ui.mjs';
-import {readerChapters,readerRewards} from './community-novel-reader.mjs';
+import {readerChapters,readerRewards,readPublishedChapterPage} from './community-novel-reader.mjs';
 import {readNovelWork,readNovelDraft,recoverCompleteNovelDraft,listNovelChapters,readNovelChapter,approveNovelChapter} from './community-novel.mjs';
 import {readBranchPoll} from './community-novel-branches.mjs';
 import {listNovelProposals,isProposalWindowClosed} from './community-novel-proposals.mjs';
@@ -44,6 +44,7 @@ export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof
 const editorActions=new Set([...continuityActions,'manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
+ if(action==='reader_page')return env.COMMUNITY_NOVEL_ENABLED==='1'&&i.guild_id===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&!i.member?.user?.bot;
  if(editorActions.has(action))return canUseNovel(env,i);
  if(['card','card_back','withdraw','withdraw_yes'].includes(action)&&canManageOwnCard(env,i))return true;
  return canUseNovel(env,i)||canParticipateNovel(env,i);
@@ -160,6 +161,7 @@ async function renderPanel(env,i,action='home',arg='0'){
  const editor=canUseNovel(env,i),db=env.CHAT_DB,g=i.guild_id,n='soyo';
  if(!authorized(env,i,action))return base('此页面未开放，或你没有相应权限。');
  if(!db)return base('小说数据库尚未配置。');
+ if(action==='reader_page'){const m=/^(\d{1,6})-(\d{1,6})$/.exec(arg);return m?renderPublishedReading(env,i,Number(m[1]),Number(m[2])):base('阅读页码无效。');}
  if(continuityActions.includes(action))return renderContinuityPanel(env,i,action,arg,{base,row,button,back,confirm});
  const page=Number(arg)||1;
  if(action==='home'){
@@ -381,7 +383,7 @@ async function renderPanel(env,i,action='home',arg='0'){
   }
   if(p?.status==='rejected'){
    controls.unshift(row(button(i,'解除明确失败锁','retry',num,2)));
-   return base(header+'Discord 明确拒绝了发布请求。解除锁后须重新确认发布。',controls);
+   return base(header+'Discord 明确拒绝了发布请求。'+(p.error==='discord_http_413'?'请求体过大（413）。长文将采用轻量帖子及原文分页。':'')+'原稿完整保留；解除锁后须重新确认发布。',controls);
   }
   if(p)return base(header+'请求发送中或结果不明确，请核对真实论坛，不可盲目重试。',controls);
   if(!await isCastJobCurrent(db,g,n,chapter.job_id))return base(header+'人物演绎授权已变化，当前稿件暂停发布，请回到审稿处理。',controls);
@@ -425,9 +427,20 @@ async function handlePanel(env,i){
  }catch(e){return base('操作未完成，请返回后重试。错误：'+(/^(novel_[a-z_]+|invalid_[a-z_]+)$/.test(e?.message)?e.message:'novel_panel_failed'),[back(i)]);}
 }
 
+// Preserve every character of the approved chapter page, including whitespace.
+// Do not run these prose embeds through the generic panel formatting/trimming pass.
+async function renderPublishedReading(env,i,chapter,page,{starter=false}={}){
+ const p=await readPublishedChapterPage(env,i,chapter,page,{starter});
+ if(!p)return base('此章节尚未公开、入口不匹配或页码已失效。');
+ const previous=button(i,'上一页','reader_page',chapter+'-'+(page-1),2,page===1),next=button(i,'下一页','reader_page',chapter+'-'+(page+1),1,page===p.total);
+ const controls=[row(previous,next),row(...(page>2?[button(i,'回到第一页','reader_page',chapter+'-1')]:[]),link('返回章节原帖','https://discord.com/channels/'+i.guild_id+'/'+p.thread))];
+ return {content:'',flags:64,allowed_mentions:{parse:[]},embeds:[{color:0xB7748A,author:{name:'红小豆 / 连载阅读'},title:'第 '+chapter+' 章 · '+safe(p.title,100),description:p.body,footer:{text:'原文 · 第 '+page+'/'+p.total+' 页 · 仅你可见'}}],components:controls};
+}
 async function handlePublic(env,i){
  try{
   if(i.type!==3||!snow(uid(i))||i.member.user.bot)return base('请在服务器内使用。');
+  const read=/^novel-public:read-(\d{1,6})$/.exec(i.data?.custom_id||'');
+  if(read)return await renderPublishedReading(env,i,Number(read[1]),1,{starter:true});
   const slot=await verifiedPublicSlot(env,i);if(!slot)return base('公开入口无效或已暂停。');
   const interaction={...i,channel:{...i.channel,parent_id:env.COMMUNITY_NOVEL_FORUM_ID}};
   if(!canUseNovel(env,interaction)&&!canParticipateNovel(env,interaction))return base('小说参与功能未开放。');
@@ -446,10 +459,10 @@ async function handlePublic(env,i){
 
 // Decorate only the delivery boundary, keeping internal text assembly and action routing intact.
 export async function renderNovelPanel(env,i,action='home',arg='0'){
- return styleNovelSurface(await renderPanel(env,i,action,arg),{action});
+ const p=await renderPanel(env,i,action,arg);return action==='reader_page'?p:styleNovelSurface(p,{action});
 }
 export async function handleNovelPanelInteraction(env,i){
- return styleNovelSurface(await handlePanel(env,i),{action:parse(i)?.action});
+ const action=parse(i)?.action,p=await handlePanel(env,i);return action==='reader_page'?p:styleNovelSurface(p,{action});
 }
 // Use the same known-working private slash-message callback for review buttons.
 // Initial acknowledgement has no database dependency; send plain text and compact native controls.
@@ -483,5 +496,5 @@ export async function respondNovelReviewSlash(env,i,page,ctx,patch,options={}){
  return beginNovelReview(env,i,Number(page)||1,ctx,patch,{...options,slash:true});
 }
 export async function handleNovelPublicInteraction(env,i){
- return styleNovelSurface(await handlePublic(env,i),{action:String(i.data?.custom_id||'').slice('novel-public:'.length)});
+ const action=String(i.data?.custom_id||'').slice('novel-public:'.length),p=await handlePublic(env,i);return /^read-\d{1,6}$/.test(action)?p:styleNovelSurface(p,{action});
 }

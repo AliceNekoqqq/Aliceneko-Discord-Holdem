@@ -127,7 +127,7 @@ export async function handleNovelCommand(env,i){
    case '我的角色': return reply(cardText(await getNpc(db,guild,id,i.member.user.id)));
    case '确认参演': return reply(await confirmNpc(db,guild,id,i.member.user.id,value('编号'))?'人物卡已确认，可用于后续创作。':'编号无效、已确认，或活跃角色名额已满。');
    case '退出参演': return reply(await withdrawNpc(db,guild,id,i.member.user.id)?'已撤回授权。后续生成不再使用该人物卡；旧草稿不能直接通过，旧章节及已传输请求不会自动删除。':'没有可撤回的人物卡。');
-   case '发布': {const number=value('章节'),run=await readDailyStatus(db,guild,id);const r=await publishNovelChapter(env,guild,id,number,fetch,{includeBranchOptions:!run||number===run.target_chapter});return reply(r.status==='published'?'章节已发布：https://discord.com/channels/'+guild+'/'+r.thread_id:'发布状态：'+r.status+'。'+(r.error||'')+'。结果不明时禁止自动重试。');}
+   case '发布': {const number=value('章节'),run=await readDailyStatus(db,guild,id);const r=await publishNovelChapter(env,guild,id,number,fetch,{includeBranchOptions:!run||number===run.target_chapter});return reply(r.status==='published'?'章节已发布：https://discord.com/channels/'+guild+'/'+r.thread_id:r.status==='rejected'?'发布状态：rejected（明确被拒绝：'+(r.error||'Discord 拒绝')+'）。原稿完整保留；可在发布管理解除明确失败锁，再重新确认发布。':'发布状态：'+r.status+'。'+(r.error||'')+'。结果不明或发送中禁止盲目重试。');}
    case '发布重试': return reply(await resetRejectedPublication(env,guild,id,value('章节'))?'已解除明确失败的任务，请重新使用发布。':'未解除：只有明确被 Discord 拒绝的任务可以重试。');
    case '提案': {const p=await submitNovelProposal(db,guild,id,i.member.user.id,value('内容'),value('预期章节')??null);return reply('提案已提交：'+p+'。群友可用 /ai 小说 投票；每人一票，允许修改。');}
    case '投票': return reply(await voteNovelProposal(db,guild,id,value('编号'),i.member.user.id,value('选择'))?'投票已记录，可在结算前修改。':'提案不存在、已结算或本章已开始生成。');

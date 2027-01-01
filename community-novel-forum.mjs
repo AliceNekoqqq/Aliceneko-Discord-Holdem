@@ -3,20 +3,32 @@ import {readNovelChapter,readNovelBranchOptions} from './community-novel.mjs';
 import {isCastJobCurrent} from './community-novel-cast.mjs';
 const snow=v=>typeof v==='string'&&/^\d{17,20}$/.test(v);
 const schema="CREATE TABLE IF NOT EXISTS community_novel_publications(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,chapter_no INTEGER NOT NULL,forum_id TEXT NOT NULL,status TEXT NOT NULL,thread_id TEXT,message_id TEXT,error TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(guild_id,novel_id,chapter_no))";
-function splitText(text,limit){const parts=[];let rest=text;while(rest.length>limit){let n=rest.lastIndexOf('\n',limit);if(n<limit/2)n=limit;if(/[\uD800-\uDBFF]/.test(rest[n-1]))n--;parts.push(rest.slice(0,n));rest=rest.slice(n);}if(rest)parts.push(rest);return parts;}
+// Keep each forum request well below upstream size limits. A long chapter is read
+// through scoped, owner-paged controls rather than a multipart upload that can be rejected.
+// The approved original stays in D1; no truncation of the stored or readable manuscript.
+export function splitPublishedText(text,limit=1800){const parts=[];let rest=text;while(rest.length>limit){let n=rest.lastIndexOf('\n',limit);if(n<limit/2)n=limit;if(/[\uD800-\uDBFF]/.test(rest[n-1]))n--;parts.push(rest.slice(0,n));rest=rest.slice(n);}if(rest)parts.push(rest);return parts;}
+export const FORUM_JSON_MAX_BYTES=10000;
+const wireBytes=s=>new TextEncoder().encode(s).length;
 export function forumPayload(chapter,tag,options=[]){
  const prefix='第'+String(chapter.chapter_no).padStart(3,'0')+'章 · ';
  const name=Array.from(prefix+chapter.title.replace(/[\r\n\t]/g,' ')).reduce((s,ch)=>s.length+ch.length<=100?s+ch:s,'');
  const marker='SOYO连载 · 第'+chapter.chapter_no+'章';
- const full=chapter.body.length<=5400;
- const message={content:'**'+prefix+chapter.title+'**\n【系统公告】本章档案已解锁。虚构娱乐连载 · 欢迎在本帖讨论。'+(full?'':'\n正文较长，完整版见附件。'),allowed_mentions:{parse:[]},embeds:splitText(full?chapter.body:chapter.body.slice(0,1500),3800).map((description,i)=>({description,...(i===0?{color:11352991,footer:{text:marker}}:{color:11352991})}))};
- if(options.length===3){message.content+='\n\n**明日剧情预告**\n'+chapter.preview+'\n'+options.map((x,i)=>['A','B','C'][i]+' · '+x).join('\n')+'\n通过 /ai 小说 主线查看 与 主线投票 参与（以投票开放状态为准）。';}
- if(options.length===3)message.components=[{type:1,components:options.map((_,i)=>({type:2,style:2,label:'投票 '+['A','B','C'][i],custom_id:'novel-branch:'+(chapter.chapter_no+1)+':'+(i+1)}))}];
- const payload={name,message,...(tag?{applied_tags:[tag]}:{})};
- if(full)return {body:JSON.stringify(payload),headers:{'Content-Type':'application/json'}};
- const filename='chapter-'+chapter.chapter_no+'.md';message.attachments=[{id:0,filename}];
- const form=new FormData();form.append('payload_json',JSON.stringify(payload));form.append('files[0]',new Blob(['# '+prefix+chapter.title+'\n\n'+chapter.body],{type:'text/markdown;charset=utf-8'}),filename);
- return {body:form,headers:{}};
+ const make=(body,full)=>{
+  const message={content:'**'+prefix+chapter.title+'**\n【系统公告】本章档案已解锁。虚构娱乐连载 · 欢迎在本帖讨论。'+(full?'':'\n正文较长，点击「阅读完整正文」逐页阅读原稿。'),allowed_mentions:{parse:[]},embeds:splitPublishedText(body,3800).map((description,i)=>({description,...(i===0?{color:11352991,footer:{text:marker}}:{color:11352991})}))};
+  if(options.length===3){message.content+='\n\n**明日剧情预告**\n'+chapter.preview+'\n'+options.map((x,i)=>['A','B','C'][i]+' · '+x).join('\n')+'\n通过 /ai 小说 主线查看 与 主线投票 参与（以投票开放状态为准）。';}
+  const controls=[];
+  if(!full)controls.push({type:1,components:[{type:2,style:1,label:'阅读完整正文',custom_id:'novel-public:read-'+chapter.chapter_no}]});
+  if(options.length===3)controls.push({type:1,components:options.map((_,i)=>({type:2,style:2,label:'投票 '+['A','B','C'][i],custom_id:'novel-branch:'+(chapter.chapter_no+1)+':'+(i+1)}))});
+  if(controls.length)message.components=controls;
+  return JSON.stringify({name,message,...(tag?{applied_tags:[tag]}:{})});
+ };
+ let payload=chapter.body.length<=5400?make(chapter.body,true):null;
+ if(!payload||wireBytes(payload)>FORUM_JSON_MAX_BYTES){
+  // Avoid splitting surrogate pairs and keep the preview compact even for high-byte text.
+  for(let size=1200;size>=200;size-=200){payload=make(splitPublishedText(chapter.body,size)[0]||'',false);if(wireBytes(payload)<=FORUM_JSON_MAX_BYTES)break;}
+  if(wireBytes(payload)>FORUM_JSON_MAX_BYTES)throw Error('novel_forum_payload_budget');
+ }
+ return {body:payload,headers:{'Content-Type':'application/json'}};
 }
 export async function initPublicationSchema(db){await db.prepare(schema).run();}
 export async function readNovelPublication(db,guild,id,number){await initPublicationSchema(db);return db.prepare('SELECT * FROM community_novel_publications WHERE guild_id=? AND novel_id=? AND chapter_no=?').bind(guild,id,number).first();}
