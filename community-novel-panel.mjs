@@ -249,7 +249,7 @@ async function renderPanel(env,i,action='home',arg='0'){
   let status=await readManualEditorStatus(env,g);
   const controls=[row(button(i,'刷新写稿进度','manual_status'),button(i,'查看审稿','draft',1),button(i,'返回控制台','editor'))];
   if(action==='manual_editor_yes'){
-   const m=/^(\d{1,6})_(\d{1,9})$/.exec(arg);
+   const m=/^v2_(\d{1,6})_(\d{1,9})$/.exec(arg);
    if(!m)return base('写稿确认已经失效，请重新打开完整写稿。',[back(i,'editor')]);
    if(status)return base('已有完整写稿任务，不会重复创建。\n\n'+formatManualEditorStatus(status),controls);
    let r;try{r=await startManualEditor(env,g,Number(m[1]),Number(m[2]));}catch(e){return base('未启动完整写稿：'+({novel_proposals_unsettled:'先结算提案',novel_branch_unsettled:'先结算主线投票',novel_state_changed:'任务状态已变化，请重新确认'}[e.message]||'请查看连载状态与配置。'),[back(i,'editor')]);}
@@ -260,7 +260,7 @@ async function renderPanel(env,i,action='home',arg='0'){
   if(status)return base(formatManualEditorStatus(status),controls);
   const start=await manualStartSnapshot(env,g);
   if(start.status!=='ready')return base('## 完整写稿\n'+({pending:'已有待处理稿件，完整写稿不会覆盖或接管它。请先处理当前稿件。',daily_active:'每日批次正在运行，不能启动独立手动写稿。',novel_missing:'先初始化作品。',writer_unconfigured:'写作 API 尚未配置。'}[start.status]||'当前不可用。'),controls);
-  return confirm(i,'## 第 '+start.chapter+' 章 · 完整写稿\n独立策划 → 正文 → 独立 AI 审稿 → 必要时自动返修一次并重新审稿 → 人工决定。最多五次模型请求；不会自动批准、公开发布或开启日更。确认后开始，已有稿件不会被覆盖。','manual_editor_yes',start.chapter+'_'+start.jobCount,'editor');
+  return confirm(i,'## 第 '+start.chapter+' 章 · 完整写稿\n独立策划 → 正文 → 独立 AI 审稿 → 必要时自动返修一次并重新审稿 → 人工决定。策划输出截断或格式错误时最多自动重试一次；最多六次模型请求。结果未知或服务不可用时不自动重试；不会自动批准、公开发布或开启日更。确认后开始，已有稿件不会被覆盖。','manual_editor_yes','v2_'+start.chapter+'_'+start.jobCount,'editor');
  }
  if(action==='writer_diag'||action==='writer_models'||action==='writer_generate_yes'){
   const config=writerDiagnosticConfig(env);
