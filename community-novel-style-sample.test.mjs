@@ -16,10 +16,9 @@ async function fixture(){
  const before=(((BigInt(now)-1420070400000n)<<22n)|4194303n);
  const row=(i,name,content,channel=c,bot=false)=>({id:String(before-BigInt(i+1)),channel_id:channel,guild_id:g,author:{id:'345678901234567890',global_name:name,bot},content,attachments:[]});
  const fetcher=async(url,o)=>{
- calls.push(String(url));assert.equal(o.method,'GET');assert.equal(o.redirect,'error');assert.equal(o.headers.Authorization,'Bot fake-private-token');
- if(url.endsWith('/'+c))return Response.json({id:c,guild_id:g,type:0});
+ calls.push(String(url));assert.equal(o.method,'GET');assert.equal(o.redirect,'manual');assert.equal(o.headers.Authorization,'Bot fake-private-token');
  assert.equal(url,'https://discord.com/api/v10/channels/'+c+'/messages?limit=100&before='+before);
- return Response.json([row(0,'测试甲','SOYO 还在打三角洲'),row(1,'测试乙','哈哈'),row(2,'机器人','不可读取',c,true),row(3,'其他频道','越界',other),row(4,'测试丙','密码: secret'),row(5,'测试丁','链接 https://fixture.test/abc'),row(6,'测试戊','fake-private-token')]);
+ return Response.json([row(0,'测试甲','SOYO 还在打三角洲'),row(1,'测试乙','哈哈'),row(2,'机器人','不可读取',c,true),row(4,'测试丙','密码: secret'),row(5,'测试丁','链接 https://fixture.test/abc'),row(6,'测试戊','fake-private-token')]);
  };
  return {env,scope,req,fetcher,calls,writes};
 }
@@ -27,7 +26,7 @@ test('signed sample reads only grant channel, at most one page, strips secrets a
  const f=await fixture(),r=await handleStyleSample(await f.req(),f.env,{now,fetcher:f.fetcher});assert.equal(r.status,200);assert.match(r.headers.get('Cache-Control'),/no-store/);
  const j=await r.json();assert.equal(j.scope,'user_granted_single_channel_style');assert.equal(j.relevant,1);assert.deepEqual(j.records.map(r=>r.name),['测试丁','测试乙','测试甲']);assert.match(j.records[0].excerpt,/\[链接\]/);
  const raw=JSON.stringify(j);for(const s of ['fake-private-token','secret','越界','不可读取','https://fixture.test','345678901234567890'])assert(!raw.includes(s));
- assert.equal(f.calls.length,2);
+ assert.equal(f.calls.length,1);
 });
 test('disabled, expired, wrong guild, malformed method/query, unsigned/stale/foreign signatures cannot make Discord calls',async()=>{
  const f=await fixture(),never=()=>assert.fail('forbidden Discord request');
@@ -37,12 +36,15 @@ test('disabled, expired, wrong guild, malformed method/query, unsigned/stale/for
  for(const opt of [{sign:false},{time:now-61000},{query:'?channel='+other},{signatureScope:{...f.scope,channel:other}}])assert.equal((await handleStyleSample(await f.req(opt),f.env,{now,fetcher:never})).status,401);
  assert.equal((await handleStyleSample(await f.req({method:'POST'}),f.env,{now,fetcher:never})).status,405);
 });
-test('channel context disabled or wrong guild/type blocks any history request',async()=>{
+test('channel context disabled blocks reading; inconsistent history is refused before any excerpt',async()=>{
  const f=await fixture();
  const off={...f.env,CHAT_DB:{prepare(){return {bind(){return this;},async first(){return {enabled:0};}}}}};
  assert.equal((await handleStyleSample(await f.req(),off,{now,fetcher:()=>assert.fail('forbidden')})).status,403);
- for(const ch of [{id:c,guild_id:other,type:0},{id:c,guild_id:g,type:11},{id:other,guild_id:g,type:0}]){
- let calls=0;const r=await handleStyleSample(await f.req(),f.env,{now,fetcher:async()=>{assert.equal(++calls,1);return Response.json(ch);}});assert.equal(r.status,403);
+ for(const row of [{channel_id:other,guild_id:g},{channel_id:c,guild_id:other},{guild_id:g}]){
+ let calls=0;const r=await handleStyleSample(await f.req(),f.env,{now,fetcher:async()=>{assert.equal(++calls,1);return Response.json([row]);}});assert.equal(r.status,403);assert.deepEqual(await r.json(),{error:'scope_mismatch'});
+ }
+ for(const http of [301,403,429,503]){
+ const r=await handleStyleSample(await f.req(),f.env,{now,fetcher:async()=>new Response(null,{status:http})});assert.equal(r.status,502);assert.deepEqual(await r.json(),{error:'history_unavailable',http});
  }
 });
 test('style selector caps output and retains latest relevant neighboring turns',()=>{
