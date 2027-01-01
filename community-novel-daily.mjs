@@ -6,6 +6,9 @@ import {ensureDailyPlan} from './community-novel-planning.mjs';
 import {closeNovelProposals} from './community-novel-proposals.mjs';
 import {readBranchPoll,openBranchPoll,settleBranchPoll} from './community-novel-branches.mjs';
 import {initPublicationSchema,readNovelPublication,publishNovelChapter} from './community-novel-forum.mjs';
+import {readApprovedOutline,readContinuitySetting} from './community-novel-continuity.mjs';
+import {initOutlineAutomationSchema,readOutlineAutomation,readOutlineAttempt,runOutlineAutomationTick,outlineAutomationBlockGuard} from './community-novel-outline-automation.mjs';
+import {runHistoricalBackfillTick} from './community-novel-continuity-backfill.mjs';
 const S=[
  "CREATE TABLE IF NOT EXISTS community_novel_daily_runs(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,day TEXT NOT NULL,start_chapter INTEGER NOT NULL,target_chapter INTEGER NOT NULL,publish_at INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at INTEGER NOT NULL,completed_at INTEGER,PRIMARY KEY(guild_id,novel_id,day))",
  "CREATE UNIQUE INDEX IF NOT EXISTS community_novel_one_active_daily ON community_novel_daily_runs(guild_id,novel_id) WHERE status='active'"
@@ -27,11 +30,29 @@ export async function runNovelDailyTick(env,{now=Date.now(),fetcher=fetch}={}){
  if(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_DAILY_ENABLED!=='1'||!/^\d{17,20}$/.test(guild)||!db)return {status:'disabled'};
  if(!env.GEMINI_WRITER_API_KEY||!env.GEMINI_WRITER_BASE_URL)return {status:'writer_unconfigured'};
  const plan=dailySchedule(env,now);
- await initDailySchema(db);await initPublicationSchema(db);
+ await initDailySchema(db);await initPublicationSchema(db);await initOutlineAutomationSchema(db);
  let work=await readNovelWork(db,guild,id);
  if(!work)return {status:'novel_missing'};
  let run=await active(db,guild,id);
  if(!run){
+  // Initial bootstrap runs independently of the release window, but never against an in-flight chapter.
+  // Future planning waits for the settled next-chapter vote; old approved outlines stay intact.
+  const long=await readOutlineAutomation(db,guild,id),tracking=await readContinuitySetting(db,guild,id);
+  const longEnabled=long.enabled&&tracking.enabled;
+  const privateSeed=()=>{try{return JSON.parse(work.bible).long_outline_seed??null;}catch{return null;}};
+  if(longEnabled&&!work.pending_job){
+   // After an attempt has been claimed, process it instead of re-entering backfill.
+   // Legacy chapters without exact source proof may legitimately skip historical extraction;
+   // the backfill module then reports busy once outline owns this basis.
+   if(!await readOutlineAttempt(db,guild,id,{basisChapter:work.chapter_no})){
+    const history=await runHistoricalBackfillTick(env);
+    if(history?.blocking)return {status:'long_backfill_pending',backfillStatus:history.status};
+   }
+   if(!await readApprovedOutline(db,guild,id)){
+    const outline=await runOutlineAutomationTick(env,{seed:privateSeed()});
+    if(!await readApprovedOutline(db,guild,id))return {status:'long_outline_pending',outlineStatus:outline.status};
+   }
+  }
   if(now<plan.cutoffAt)return {status:'before_cutoff'};
   const today=await db.prepare('SELECT status FROM community_novel_daily_runs WHERE guild_id=? AND novel_id=? AND day=?').bind(guild,id,plan.day).first();
   if(today)return {status:'day_already_completed'};
@@ -46,7 +67,14 @@ export async function runNovelDailyTick(env,{now=Date.now(),fetcher=fetch}={}){
    if(poll?.status==='tie')return {status:'branch_tie'};
    if(poll?.status!=='settled')return {status:'branch_unsettled'};
   }
-  await db.prepare("INSERT INTO community_novel_daily_runs(guild_id,novel_id,day,start_chapter,target_chapter,publish_at,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job IS NULL) ON CONFLICT DO NOTHING").bind(guild,id,plan.day,work.chapter_no,work.chapter_no+plan.count,plan.publishAt,now,guild,id,work.chapter_no).run();
+  if(longEnabled){
+   // The cutoff locks proposal results before the long-horizon model samples the decisions.
+   await closeNovelProposals(db,guild,id,work.chapter_no+1);
+   const outline=await runOutlineAutomationTick(env,{seed:privateSeed()});
+   if(outline?.allowChapter===false)return {status:'long_outline_pending',outlineStatus:outline.status};
+  }
+  const longGuard=outlineAutomationBlockGuard(guild,id,work.chapter_no);
+  await db.prepare("INSERT INTO community_novel_daily_runs(guild_id,novel_id,day,start_chapter,target_chapter,publish_at,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job IS NULL)"+longGuard.sql+" ON CONFLICT DO NOTHING").bind(guild,id,plan.day,work.chapter_no,work.chapter_no+plan.count,plan.publishAt,now,guild,id,work.chapter_no,...longGuard.args).run();
   run=await active(db,guild,id);if(!run)return {status:'batch_not_claimed'};
  }
  work=await readNovelWork(db,guild,id);
