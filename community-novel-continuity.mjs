@@ -1,6 +1,7 @@
 // Optional, private continuity storage for approved novel work.
 // Trusted callers must enforce editor permission and guild/novel scope; never expose to readers.
 // No schema changes to existing novels/chapters. Call initContinuitySchema at initialization.
+import {parseNovelJson} from './community-novel-writer-response.mjs';
 export const CONTINUITY_SCHEMA=[
  "CREATE TABLE IF NOT EXISTS community_novel_continuity_settings(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),revision INTEGER NOT NULL CHECK(revision>0),PRIMARY KEY(guild_id,novel_id))",
  "CREATE TABLE IF NOT EXISTS community_novel_outline_candidates(guild_id TEXT NOT NULL,novel_id TEXT NOT NULL,editor_id TEXT NOT NULL,token TEXT NOT NULL,expected_revision INTEGER NOT NULL,expected_chapter INTEGER NOT NULL,expected_cast_version INTEGER NOT NULL,outline_json TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(guild_id,novel_id,editor_id))",
@@ -290,7 +291,7 @@ export async function prepareForeshadowingApproval(db,g,n,{jobId,reviewedRaw,exc
  if(!w||w.pending_job!==jobId)throw Error('novel_job_mismatch');
  const j=await db.prepare("SELECT status,brief,draft FROM ai_writing_jobs WHERE id=?").bind(jobId).first();
  if(j?.status!=='draft'||j.draft!==reviewedRaw)throw Error('novel_draft_changed_or_not_ready');
- let brief,p;try{brief=JSON.parse(j.brief);p=JSON.parse(reviewedRaw);}catch{throw Error('invalid_continuity_candidate');}
+ let brief,p;try{brief=JSON.parse(j.brief);p=parseNovelJson(reviewedRaw);}catch{throw Error('invalid_continuity_candidate');}
  if(p.chapter!==w.chapter_no+1)throw Error('novel_chapter_mismatch');
  if(brief.continuity===undefined)return {guard:{sql:'',args:[]},statements:[],events:[]};
  if(brief.target!==p.chapter)throw Error('novel_chapter_mismatch');
