@@ -302,7 +302,7 @@ test('independent review uses a dedicated model, strict pass and explicit auto-a
  assert.notEqual(review.reviewJobId,j.jobId);
  let request;
  await runWritingJob(env,async(url,o)=>{request=JSON.parse(o.body);return Response.json({choices:[{message:{content:reviewPass()},finish_reason:'stop'}]});});
- assert.equal(request.model,'review-model');assert.equal(request.temperature,0.2);assert.equal(request.max_tokens,2048);
+ assert.equal(request.model,'review-model');assert.equal(request.temperature,0.2);assert.equal(request.max_tokens,8192);
  const brief=JSON.parse(request.messages[1].content);assert.equal(brief.purpose,REVIEW_PURPOSE);assert.equal(brief.candidate.body,JSON.parse(make()).body);
  assert.equal((await runEditorialTick({...env,COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED:'0'},G,'soyo',j.jobId)).reason,'auto_approval_disabled');
  assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);
@@ -1308,10 +1308,10 @@ test('tracked candidate stores only proven approval events; next writer uses app
  await setContinuitySetting(db,G,'soyo',{enabled:true,expectedRevision:0,expectedChapter:0,editorApproved:true});
  const source=await queueNovelChapter(db,G,'soyo');const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(source.jobId).brief);
  assert.equal(brief.continuity.outline_revision,1);assert.equal(brief.continuity.outline.volume.title,'消失之谜');assert.doesNotMatch(JSON.stringify(brief.canon),/预告某个长期问题/);
- const p=JSON.parse(make());p.foreshadowing_events=[{op:'introduce',label:'无名徽章',question:'它来自何处？',evidence:'正文不含这一段'}];let raw=JSON.stringify(p);complete(sqlite,source.jobId,raw);
+ const p=JSON.parse(make());p.foreshadowing_events=[{op:'introduce',label:'无名徽章',question:'它来自何处？',evidence:'正文不含这一段'}];let raw=wrapNovelJson(JSON.stringify(p));complete(sqlite,source.jobId,raw);
  await assert.rejects(approveNovelChapter(db,G,'soyo',source.jobId,raw),/evidence_not_in_body/);
  assert.equal((await listNovelChapters(db,G,'soyo')).length,0);assert.equal((await readForeshadowingLedger(db,G,'soyo')).rows.length,0);
- p.foreshadowing_events[0].evidence='系统提示响起。';raw=JSON.stringify(p);complete(sqlite,source.jobId,raw);
+ p.foreshadowing_events[0].evidence='系统提示响起。';raw=wrapNovelJson(JSON.stringify(p));complete(sqlite,source.jobId,raw);
  const editorial=JSON.parse(buildEditorialBrief(brief,raw));assert.equal(editorial.candidate.foreshadowing_events[0].label,'无名徽章');
  await approveNovelChapter(db,G,'soyo',source.jobId,raw);
  const ledger=(await readForeshadowingLedger(db,G,'soyo')).rows;assert.equal(ledger[0].id,'F-000001');assert.equal(ledger[0].introduced_chapter,1);
@@ -1392,4 +1392,98 @@ test('explicit meta prose cannot auto-approve even if the independent model inco
  complete(sqlite,result.jobId,raw);await runEditorialTick(env,G,'soyo',result.jobId);
  const r2=await readEditorialStatus(db,G,'soyo',result.jobId);complete(sqlite,r2.reviewJobId,reviewPass());
  assert.equal((await runEditorialTick(env,G,'soyo',result.jobId)).reason,'revision_limit');assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
+});
+
+const wrapNovelJson=raw=>'\ufeff  '+String.fromCharCode(96,96,96)+'json\n'+raw+'\n'+String.fromCharCode(96,96,96)+'  ';
+test('all novel roles accept only exact bare or singly fenced valid JSON and never extract from prose',()=>{
+ const chapter=make(),plan=plannedRaw(),review=reviewPass();
+ assert.deepEqual(parseChapter(wrapNovelJson(chapter)),parseChapter(chapter));
+ assert.deepEqual(parseDailyPlan(wrapNovelJson(plan),0,2),parseDailyPlan(plan,0,2));
+ assert.deepEqual(parseEditorialReview(wrapNovelJson(review)),parseEditorialReview(review));
+ const tick=String.fromCharCode(96,96,96);
+ for(const bad of [raw=>'解释：'+raw,raw=>raw+'\n后续说明',raw=>tick+'json\n'+raw,raw=>wrapNovelJson(raw)+'\nignored',raw=>raw+raw,raw=>wrapNovelJson(raw)+'\n'+wrapNovelJson(raw),raw=>raw.slice(0,-1),raw=>'['+raw+']']){
+  assert.throws(()=>parseChapter(bad(chapter)));
+  assert.throws(()=>parseDailyPlan(bad(plan),0,2));
+  assert.throws(()=>parseEditorialReview(bad(review)));
+ }
+ const misleading=JSON.parse(review);misleading.checks.prose=false;
+ assert.throws(()=>parseEditorialReview(wrapNovelJson(JSON.stringify(misleading))),/invalid_editorial_review/);
+});
+test('daily planner raises old queued cap by chapter count, recovers exact complete length result without re-request',async()=>{
+ for(const [count,cap] of [[2,8192],[5,12288]]){
+  const {db,sqlite,env:base}=await editorialSetup(),env={...base,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'1',COMMUNITY_NOVEL_DAILY_CHAPTERS:String(count),COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0',GEMINI_NOVEL_PLAN_MODEL:'planner-model'};
+  const now=Date.UTC(2027,0,1,10),tick=()=>runNovelDailyTick(env,{now}),p=await tick();assert.equal(p.status,'plan_queued');
+  // Simulate a queued job made by the old version.
+  const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(p.jobId).brief);assert.equal(brief.max_tokens,cap);
+  brief.max_tokens=4096;sqlite.prepare('UPDATE ai_writing_jobs SET brief=? WHERE id=?').run(JSON.stringify(brief),p.jobId);
+  const raw=wrapNovelJson(plannedRaw(0,count));let calls=0;
+  const f=async(url,o)=>{calls++;const req=JSON.parse(o.body);assert.equal(req.max_tokens,cap);assert.equal(req.model,'planner-model');return Response.json({choices:[{message:{content:raw},finish_reason:'length'}]});};
+  assert.equal((await runWritingJob(env,f)).error,'output_length_limit');
+  assert.equal((await tick()).status,'plan_recovered');assert.equal(await readNovelDraft(db,G,'soyo'),null);
+  const next=await tick();assert.equal(next.status,'queued');assert.equal(calls,1);
+  const prior=sqlite.prepare('SELECT status,draft,error FROM ai_writing_jobs WHERE id=?').get(p.jobId);
+  assert.equal(prior.status,'draft');assert.equal(prior.draft,raw);assert.equal(prior.error,'');
+  assert.equal(JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(next.jobId).brief).daily_plan.chapter,1);
+  assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);
+ }
+});
+test('daily planner rejects partial, mismatched and revoked length-marked plan results without extra requests',async()=>{
+ for(const mode of ['partial','wrong_target','revoked']){
+  const {db,sqlite,env:base}=await editorialSetup(),env={...base,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_DAILY_PLAN_ENABLED:'1',COMMUNITY_NOVEL_DAILY_CHAPTERS:'2'};
+  if(mode==='revoked'){const p=await applyNpc(db,G,'soyo','npc-user',npc);await confirmNpc(db,G,'soyo','npc-user',p.revision);}
+  const now=Date.UTC(2027,0,1,10),tick=()=>runNovelDailyTick(env,{now}),p=await tick(),raw=mode==='partial'?plannedRaw().slice(0,-1):mode==='wrong_target'?plannedRaw(0,1):wrapNovelJson(plannedRaw());
+  let calls=0;const f=async()=>{calls++;return Response.json({choices:[{message:{content:raw},finish_reason:'length'}]});};await runWritingJob(env,f);
+  if(mode==='revoked')await withdrawNpc(db,G,'soyo','npc-user');
+  assert.equal((await tick()).status,'plan_human_review');
+  assert.equal(await readNovelDraft(db,G,'soyo'),null);assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(calls,1);
+  assert.equal(sqlite.prepare('SELECT draft FROM ai_writing_jobs WHERE id=?').get(p.jobId).draft,raw);
+ }
+});
+test('manual pipeline recovers complete fenced chapter and strict review length results, preserves raw, waits for human',async()=>{
+ const {startManualEditor,manualStartSnapshot,runManualEditorTick,readManualEditorStatus}=await import('./community-novel-manual-editor.mjs');
+ const {db,sqlite,env}=await editorialSetup(),s=await manualStartSnapshot(env,G),j=await startManualEditor(env,G,s.chapter,s.jobCount);
+ const plan=wrapNovelJson(plannedRaw(0,1)),chapter=wrapNovelJson(make()),review=wrapNovelJson(reviewPass()),calls=[];
+ const f=async(url,o)=>{const req=JSON.parse(o.body);calls.push(req.max_tokens);return Response.json({choices:[{message:{content:[plan,chapter,review][calls.length-1]},finish_reason:calls.length===1?'stop':'length'}]});};
+ await runWritingJob(env,f);assert.equal((await runManualEditorTick(env)).status,'writer_queued');
+ assert.equal((await runWritingJob(env,f)).status,'needs_revision');assert.equal((await runManualEditorTick(env)).status,'writer_recovered');
+ assert.equal((await readNovelDraft(db,G,'soyo')).raw,chapter);assert.equal((await readNovelDraft(db,G,'soyo')).status,'draft');
+ assert.equal((await runManualEditorTick(env)).status,'review_queued');
+ const r=await readEditorialStatus(db,G,'soyo',j.jobId);const reviewBrief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(r.reviewJobId).brief);assert.equal(reviewBrief.max_tokens,8192);
+ reviewBrief.max_tokens=2048;sqlite.prepare('UPDATE ai_writing_jobs SET brief=? WHERE id=?').run(JSON.stringify(reviewBrief),r.reviewJobId);
+ assert.equal((await runWritingJob(env,f)).status,'needs_revision');assert.equal((await runManualEditorTick(env)).status,'review_recovered');
+ assert.equal(sqlite.prepare('SELECT draft FROM ai_writing_jobs WHERE id=?').get(r.reviewJobId).draft,review);
+ assert.equal((await readEditorialStatus(db,G,'soyo',j.jobId)).report.verdict,'pass');
+ assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);
+ assert.equal((await runManualEditorTick(env)).reason,'manual_review_pass');
+ assert.equal((await readManualEditorStatus(env,G)).phase,'human');
+ assert.deepEqual(calls,[8192,24576,8192]);assert.equal((await runWritingJob(env,f)).idle,true);
+ await approveNovelChapter(db,G,'soyo',j.jobId,chapter);
+ assert.equal((await readNovelChapter(db,G,'soyo',1)).body,JSON.parse(make()).body);
+});
+test('automatic chapter recovery keeps partial, wrong-target and non-length errors held and never approves',async()=>{
+ for(const mode of ['complete','partial','wrong_target','filtered']){
+  const {db,sqlite,env:base}=await editorialSetup(),env={...base,COMMUNITY_NOVEL_DAILY_ENABLED:'1',COMMUNITY_NOVEL_DAILY_CHAPTERS:'1',COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED:'0'};
+  const now=Date.UTC(2027,0,1,10),tick=()=>runNovelDailyTick(env,{now}),j=await tick();
+  const raw=mode==='partial'?make().slice(0,-1):mode==='wrong_target'?make(2):wrapNovelJson(make());
+  let calls=0;const f=async()=>{calls++;return Response.json({choices:[{message:{content:raw},finish_reason:'length'}]});};await runWritingJob(env,f);
+  if(mode==='filtered')sqlite.prepare("UPDATE ai_writing_jobs SET error='invalid_response_filtered' WHERE id=?").run(j.jobId);
+  const state=await tick();assert.equal(state.status,mode==='complete'?'writer_recovered':'awaiting_job');
+  assert.equal((await readNovelDraft(db,G,'soyo')).status,mode==='complete'?'draft':'needs_revision');
+  assert.equal((await readNovelDraft(db,G,'soyo')).raw,raw);assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(calls,1);
+  assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);
+ }
+});
+test('length-marked reviews never bypass strict pass, current authorization or approval stage',async()=>{
+ for(const mode of ['valid','wrong_pass','partial','withdrawn']){
+  const {db,sqlite,env}=await editorialSetup();
+  if(mode==='withdrawn'){const p=await applyNpc(db,G,'soyo','npc-user',npc);await confirmNpc(db,G,'soyo','npc-user',p.revision);}
+  const j=await queueNovelChapter(db,G,'soyo');complete(sqlite,j.jobId,make());await runEditorialTick(env,G,'soyo',j.jobId);
+  let raw=wrapNovelJson(reviewPass());if(mode==='wrong_pass'){const x=JSON.parse(reviewPass());x.checks.prose=false;raw=wrapNovelJson(JSON.stringify(x));}if(mode==='partial')raw=reviewPass().slice(0,-1);
+  let calls=0;const f=async()=>{calls++;return Response.json({choices:[{message:{content:raw},finish_reason:'length'}]});};await runWritingJob(env,f);
+  if(mode==='withdrawn')await withdrawNpc(db,G,'soyo','npc-user');
+  const result=await runEditorialTick(env,G,'soyo',j.jobId);
+  assert.equal(result.status,mode==='valid'?'review_recovered':'human_review');
+  assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);assert.equal((await runWritingJob(env,f)).idle,true);assert.equal(calls,1);
+  if(mode==='valid'){assert.equal((await runEditorialTick({...env,COMMUNITY_NOVEL_AUTO_APPROVE_ENABLED:'0'},G,'soyo',j.jobId)).reason,'auto_approval_disabled');assert.deepEqual(await listNovelChapters(db,G,'soyo'),[]);}
+ }
 });
