@@ -4,9 +4,9 @@ import {webcrypto} from 'node:crypto';
 import {handleStyleSample,STYLE_SAMPLE_PATH,styleSampleSigningInput,selectStyleSample,selectTargetStyleSample} from './community-novel-style-sample.mjs';
 const now=1800000000000,g='123456789012345678',c='234567890123456789',other='234567890123456780',origin='https://fixture.test';
 const enc=x=>Buffer.from(x).toString('base64url');
-async function fixture(targetUsername){
+async function fixture(targetUsername,extra={}){
  const keys=await webcrypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
- const scope={guild:g,channel:c,startedAt:now-1000,expiresAt:now+60000,publicKey:enc(await webcrypto.subtle.exportKey('spki',keys.publicKey)),...(targetUsername===undefined?{}:{targetUsername})};
+ const scope={guild:g,channel:c,startedAt:now-1000,expiresAt:now+60000,publicKey:enc(await webcrypto.subtle.exportKey('spki',keys.publicKey)),...(targetUsername===undefined?{}:{targetUsername}),...extra};
  const calls=[],writes=[];
  const env={COMMUNITY_NOVEL_ENABLED:'1',COMMUNITY_NOVEL_TEST_GUILD_ID:g,COMMUNITY_NOVEL_STYLE_SAMPLE_GRANT:JSON.stringify(scope),BOT_TOKEN:'fake-private-token',CHAT_DB:{prepare(sql){assert.match(sql,/^SELECT enabled FROM ai_channel_memory_config/);return {bind(...a){assert.deepEqual(a,[g,c]);return this;},async first(){return null;}}}}};
  async function req({time=now,path=STYLE_SAMPLE_PATH,method='GET',query='',sign=true,signatureScope=scope}={}){
@@ -98,4 +98,33 @@ test('target paging fails closed if a later page crosses scope or repeats a curs
   const result=await handleStyleSample(await f.req(),f.env,{now,fetcher:async()=>{calls++;return calls===1?Response.json(Array.from({length:100},(_,i)=>row(i))):Response.json([kind==='channel'?row(101,other):row(0)]);}});
   assert.equal(calls,2);assert.equal(result.status,403);assert.deepEqual(await result.json(),{error:'scope_mismatch'});
  }
+});
+
+
+test('signed older window skips the first 500 and reads at most 1000 older messages, returning exact target only',async()=>{
+ const target='fixture.username',historyBeforeAt=now-600000,scope={targetWindow:'older_500_to_1500',historyBeforeAt},f=await fixture(target,scope);
+ const base=(((BigInt(historyBeforeAt)-1420070400000n)<<22n)|4194303n);
+ let calls=0;
+ const fetcher=async(url,o)=>{
+  const page=calls++;assert.ok(page<15);assert.equal(o.method,'GET');assert.equal(o.redirect,'manual');
+  assert.equal(String(url),'https://discord.com/api/v10/channels/'+c+'/messages?limit=100&before='+String(base-BigInt(page*100)));
+  return Response.json(Array.from({length:100},(_,j)=>{
+   const i=page*100+j,match=[20,520,1220,1450].includes(i);
+   return {id:String(base-BigInt(i+1)),channel_id:c,guild_id:g,author:{id:match?'345678901234567890':'345678901234567891',username:match?target:'another.user'},content:i===20?'SOYO skipped':i===520?'SOYO older':i===1220?'older neutral':i===1450?'密码：secret':'other author',attachments:[]};
+  }));
+ };
+ const result=await handleStyleSample(await f.req(),f.env,{now,fetcher});assert.equal(result.status,200);const j=await result.json();
+ assert.equal(calls,15);assert.equal(j.skipped,500);assert.equal(j.fetched,1000);assert.equal(j.matched,3);assert.equal(j.relevant,1);assert.equal(j.sampled,2);
+ assert.deepEqual(j.records.map(r=>r.excerpt),['older neutral','SOYO older']);
+ assert.doesNotMatch(JSON.stringify(j),/SOYO skipped|other author|secret|345678901234567890/);
+ const never=()=>assert.fail('wrong signed window must not fetch');
+ assert.equal((await handleStyleSample(await f.req({signatureScope:{...f.scope,historyBeforeAt:historyBeforeAt-1}}),f.env,{now,fetcher:never})).status,401);
+ const bad={...f.env,COMMUNITY_NOVEL_STYLE_SAMPLE_GRANT:JSON.stringify({...f.scope,historyBeforeAt:now-8*86400000})};
+ assert.equal((await handleStyleSample(await f.req(),bad,{now,fetcher:never})).status,404);
+});
+test('older window fails closed after scope mismatch on a later page, even after eligible target content',async()=>{
+ const target='fixture.username',historyBeforeAt=now-600000,f=await fixture(target,{targetWindow:'older_500_to_1500',historyBeforeAt});
+ const base=(((BigInt(historyBeforeAt)-1420070400000n)<<22n)|4194303n);let calls=0;
+ const result=await handleStyleSample(await f.req(),f.env,{now,fetcher:async()=>{const page=calls++;return Response.json(Array.from({length:100},(_,j)=>({id:String(base-BigInt(page*100+j+1)),channel_id:page===7?other:c,guild_id:g,author:{id:'345678901234567890',username:target},content:'SOYO target text'})));}});
+ assert.equal(calls,8);assert.equal(result.status,403);assert.deepEqual(await result.json(),{error:'scope_mismatch'});
 });
