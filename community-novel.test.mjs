@@ -1634,7 +1634,7 @@ test('mobile layout upgrades existing compact chapter in place: preview and ball
  };
  await runNovelNextLinkTick(f.env,{now:5000,fetcher});
  assert.deepEqual(patches,[N1,M]);assert.equal(records.get(M).content,chapterStarterContent(chapter,true));assert.deepEqual(records.get(M).embeds,[]);assert.deepEqual(records.get(M).components,[]);
- assert.equal(records.get(N1).content,footerContent(chapter,options,nextChapterText(G,null)));assert.deepEqual(records.get(N1).components,chapterVoteControls(1,options));
+ assert.equal(records.get(N1).content,footerContent(chapter,options,nextChapterText(G,null)));assert.deepEqual(records.get(N1).components,chapterVoteControls(1,options));assert.match(footerContent(chapter,options,nextChapterText(G,T2),{closed:true}),/本轮已结束/);assert.deepEqual(chapterVoteControls(1,options,{closed:true}),[]);
  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM community_novel_layout_receipts WHERE guild_id=? AND novel_id='soyo' AND chapter_no=1").get(G).n,1);
  const voteEnv={...f.env,COMMUNITY_NOVEL_PARTICIPATION_ENABLED:'1'},i={type:3,guild_id:G,channel_id:T,member:{user:{id:M}},message:{id:N1},data:{custom_id:'novel-branch:2:2'}};
  assert.match((await handleNovelBranchButton(voteEnv,i)).data.content,/已选择 B/);

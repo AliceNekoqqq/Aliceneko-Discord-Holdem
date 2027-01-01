@@ -57,8 +57,8 @@ export async function runNovelNextLinkTick(env,{now=Date.now(),fetcher=fetch}={}
    if(p.total==null&&starter.components?.some(row=>row.components?.some(c=>c.custom_id==='novel-public:read-'+p.chapter_no))){result.skipped++;continue;}
    const chapter=await readNovelChapter(db,guild,novel,p.chapter_no);if(!chapter){result.skipped++;continue;}
    const options=starterHasVote(starter,p.chapter_no)?await readNovelBranchOptions(db,guild,novel,p.chapter_no):[];
-   const vote=options.length===3,controls=chapterVoteControls(p.chapter_no,options);
-   const fullContent=thread=>footerContent(chapter,options,nextChapterText(guild,thread));
+   const vote=options.length===3,controls=chapterVoteControls(p.chapter_no,options,{closed:!!target});
+   const fullContent=thread=>footerContent(chapter,options,nextChapterText(guild,thread),{closed:!!thread});
    const desired=fullContent(target);
    if(desired.length>2000){result.blocked++;continue;}
    // Clean only the exact known starter, only after the richer footer is confirmed.
