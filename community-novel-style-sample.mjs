@@ -60,19 +60,22 @@ export async function handleStyleSample(request,env,{now=Date.now(),fetcher=fetc
  if(setting?.enabled===0)return json({error:'channel_context_disabled'},403);
  }catch{return json({error:'context_setting_unavailable'},503);}
  const api='https://discord.com/api/v10/channels/'+v.channel;
- let channel;
- try{
-  const res=await fetcher(api,{method:'GET',headers:{Authorization:'Bot '+env.BOT_TOKEN},redirect:'error',signal:AbortSignal.timeout(8000)});
-  if(!res.ok)return json({error:'channel_unavailable',http:res.status},502);
-  channel=await res.json();
- }catch{return json({error:'channel_unavailable'},502);}
- if(channel?.id!==v.channel||channel.guild_id!==v.guild||![0,5].includes(channel.type))return json({error:'scope_mismatch'},403);
- // Reuse the normal realtime message reader; the synthetic upper snowflake just bounds the latest page.
+ // The user explicitly granted the globally unique channel ID. Use the same message GET
+ // as normal bot context (rather than a second metadata request that may fail independently).
+ // Every returned message must explicitly identify that channel; reject an inconsistent batch.
  const before=(((BigInt(now)-1420070400000n)<<22n)|4194303n).toString();
  const expected=api+'/messages?limit=100&before='+before;
- const safeFetch=async(url,o)=>{if(String(url)!==expected)throw Error('scope_mismatch');return fetcher(expected,{...o,method:'GET',redirect:'error'});};
+ let outcome={error:'history_unavailable'};
+ const safeFetch=async(url,o)=>{
+  if(String(url)!==expected){outcome={error:'scope_mismatch'};throw Error('scope_mismatch');}
+  let response;try{response=await fetcher(expected,{...o,method:'GET',redirect:'manual'});}catch(e){outcome={error:'history_unavailable',kind:e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'network'};throw e;}
+  if(!response.ok){outcome={error:'history_unavailable',http:response.status};return response;}
+  let rows;try{rows=await response.json();}catch{outcome={error:'invalid_history'};throw Error('invalid_history');}
+  if(!Array.isArray(rows)||rows.length>100||rows.some(r=>r?.channel_id!==v.channel||(r.guild_id!=null&&r.guild_id!==v.guild))){outcome={error:'scope_mismatch'};throw Error('scope_mismatch');}
+  return Response.json(rows);
+ };
  const result=await recentChannelMessages(env,{id:before,guild_id:v.guild,channel_id:v.channel,content:'总结100条'},String(env.DISCORD_APPLICATION_ID||''),safeFetch,true);
- if(!result.available)return json({error:'history_unavailable'},502);
+ if(!result.available)return json(outcome,outcome.error==='scope_mismatch'?403:502);
  const sample=selectStyleSample(result.records,env.BOT_TOKEN);
  return json({version:1,scope:'user_granted_single_channel_style',fetched:result.fetched,sampled:sample.records.length,relevant:sample.relevant,truncated:result.truncated,records:sample.records});
 }
