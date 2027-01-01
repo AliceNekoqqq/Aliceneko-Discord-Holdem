@@ -33,3 +33,16 @@ export function extractNovelResponse(data,key,limit){
  if(content.length>limit)throw Error('invalid_response_oversize');
  return {content,finishReason:choice.finish_reason};
 }
+
+// Only a single complete JSON object, either bare or in one whole Markdown fence, is accepted.
+// This does not search for braces, extract from prose, complete broken JSON, or alter the saved raw text.
+export function parseNovelJson(raw){
+ if(typeof raw!=='string')throw Error('invalid_novel_json');
+ const text=raw.trim();const fence=/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i.exec(text);
+ const value=JSON.parse(fence?fence[1]:text);
+ if(!value||typeof value!=='object'||Array.isArray(value))throw Error('invalid_novel_json');return value;
+}
+// Thinking/reasoning may share the provider's output-token allowance, even for short JSON.
+export const NOVEL_REVIEW_TOKENS=8192;
+export const dailyPlanTokenBudget=(start,target)=>Number.isSafeInteger(start)&&Number.isSafeInteger(target)&&target-start>=3&&target-start<=4?12288:8192;
+export const knownLengthResult=(status,error)=>status==='needs_revision'&&(error===''||error==='output_length_limit');
