@@ -40,7 +40,7 @@ export function styleNovelSurface(payload,{action='home',publicPost=false}={}){
  const embed={color:confirm?caution:color,author:{name:publicPost?'红小豆 / 系统终端':'红小豆 / 连载终端'},title:trimTitle(title),description,footer:{text:footer}};
  // The public lobby has real cards for key sections, not a wall of raw links.
  if(publicPost&&head?.[1].includes('系统终端')){
-  const parts=description.split(/\n(?:\n)?(?=\*\*(?:连载档案|剧情回顾 · 已公开正文摘录|终端入口|近期章节)\*\*)/);
+  const parts=description.split(/\n(?:\n)?(?=\*\*(?:连载档案|剧情回顾 · 已公开正文摘录|终端入口|近期章节|追更安排)\*\*)/);
   const fields=parts.slice(1).map(part=>{
    const match=/^\*\*([^*]+)\*\*\s*([\s\S]*)$/.exec(part);
    return match&&{name:match[1],value:match[2].trim()||'暂无内容',inline:false};

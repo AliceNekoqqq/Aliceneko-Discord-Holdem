@@ -1,6 +1,7 @@
 import {describeWritingError} from './community-novel-writer-response.mjs';
 // Developer-only private test UI; deliberately disabled unless a single test guild is configured.
 import {createNovel,queueNovelChapter,readNovelDraft,approveNovelChapter,rejectNovelDraft,listNovelChapters,readNovelChapter,parseChapter,listNovelRewards,readNovelWork,initNovelSchema} from './community-novel.mjs';
+import {readNovelNextLink} from './community-novel-next-link.mjs';
 import {publishNovelChapter,resetRejectedPublication,initPublicationSchema,readNovelPublication} from './community-novel-forum.mjs';
 import {submitNovelProposal,voteNovelProposal,closeNovelProposals,listNovelProposals} from './community-novel-proposals.mjs';
 import {applyNpc,confirmNpc,withdrawNpc,getNpc} from './community-novel-cast.mjs';
@@ -151,7 +152,11 @@ export async function handleNovelBranchButton(env,i){
  const chapter=Number(match[1]),choice=Number(match[2]);if(chapter<2)return reply('投票入口无效。');
  try{
   const source=await readNovelPublication(env.CHAT_DB,i.guild_id,'soyo',chapter-1);
-  if(source?.status!=='published'||source.forum_id!==env.COMMUNITY_NOVEL_FORUM_ID||source.thread_id!==i.channel_id||source.message_id!==i.message?.id)return reply('请在正式章节预告的原始帖子投票。');
+  if(source?.status!=='published'||source.forum_id!==env.COMMUNITY_NOVEL_FORUM_ID||source.thread_id!==i.channel_id)return reply('请在正式章节原始帖子的文末共创入口投票。');
+  if(source.message_id!==i.message?.id){
+   const footer=await readNovelNextLink(env.CHAT_DB,i.guild_id,'soyo',chapter-1);
+   if(!footer||footer.forum_id!==source.forum_id||footer.thread_id!==source.thread_id||footer.starter_id!==source.message_id||footer.message_id!==i.message?.id)return reply('请在正式章节原始帖子的文末共创入口投票。');
+  }
   if(!await voteBranchPoll(env.CHAT_DB,i.guild_id,'soyo',chapter,i.member.user.id,choice))return reply('该轮投票尚未开放或已经结束。');
   const poll=await readBranchPoll(env.CHAT_DB,i.guild_id,'soyo',chapter);
   return reply('已选择 '+['A','B','C'][choice-1]+'，结算前可修改。\n\n'+branchText(poll));

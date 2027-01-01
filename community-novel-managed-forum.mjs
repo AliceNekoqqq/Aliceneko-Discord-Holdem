@@ -58,14 +58,34 @@ function maintenanceFailure(e){
 // Reader helpers initialize the same schemas repeatedly. Deduplicate only successful
 // idempotent DDL in this tick. Never cache data, permissions or a cross-request promise.
 function forumDatabase(db){
- const ready=new Set();
- return {batch:items=>db.batch(items),prepare(sql){
-  if(!/^CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS /.test(sql))return db.prepare(sql);
-  return {async run(){
-   if(ready.has(sql))return;
-   const result=await db.prepare(sql).run();ready.add(sql);return result;
-  }};
- }};
+ const ready=new Set(),wrapped=new WeakMap();
+ const cachedResult=()=>({success:true,results:[],meta:{changes:0}});
+ return {
+  // D1.batch accepts only native prepared statements, not application wrappers.
+  // Unwrap DDL first and suppress only schemas successfully initialized in this tick.
+  async batch(items){
+   const native=[],keys=[],positions=[],scheduled=new Map();
+   for(const item of items){
+    const ddl=wrapped.get(item);
+    if(!ddl){positions.push(native.length);native.push(item);keys.push(null);continue;}
+    if(ready.has(ddl.sql)){positions.push(-1);continue;}
+    if(scheduled.has(ddl.sql)){positions.push(scheduled.get(ddl.sql));continue;}
+    scheduled.set(ddl.sql,native.length);positions.push(native.length);native.push(ddl.statement);keys.push(ddl.sql);
+   }
+   const result=native.length?await db.batch(native):[];
+   for(let i=0;i<keys.length;i++)if(keys[i]&&result[i]?.success!==false)ready.add(keys[i]);
+   return positions.map(i=>i<0?cachedResult():result[i]);
+  },
+  prepare(sql){
+   if(!/^CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS /.test(sql))return db.prepare(sql);
+   const statement=db.prepare(sql);
+   const wrapper={async run(){
+    if(ready.has(sql))return cachedResult();
+    const result=await statement.run();if(result?.success!==false)ready.add(sql);return result;
+   }};
+   wrapped.set(wrapper,{sql,statement});return wrapper;
+  }
+ };
 }
 export async function setManagedForum(env,g,enabled){
  const {db,f}=scope(env,g);await initManagedForumSchema(db);
@@ -96,7 +116,7 @@ export async function publicSerialStatus(env,g,now=Date.now(),poll=null){
  const published=await db.prepare("SELECT COUNT(*) AS total FROM community_novel_publications p JOIN community_novel_chapters c ON c.guild_id=p.guild_id AND c.novel_id=p.novel_id AND c.chapter_no=p.chapter_no WHERE p.guild_id=? AND p.novel_id='soyo' AND p.forum_id=? AND p.status='published' AND p.updated_at>=? AND p.updated_at<?").bind(g,env.COMMUNITY_NOVEL_FORUM_ID,midnight,midnight+86400000).first();
  const run=await db.prepare("SELECT day,start_chapter,target_chapter,publish_at,status FROM community_novel_daily_runs WHERE guild_id=? AND novel_id='soyo' AND (day=? OR status='active') ORDER BY CASE WHEN status='active' THEN 0 ELSE 1 END LIMIT 1").bind(g,today.day).first();
  const daily=env.COMMUNITY_NOVEL_DAILY_ENABLED==='1',auto=daily&&env.COMMUNITY_NOVEL_AUTO_PUBLISH_ENABLED==='1'&&env.COMMUNITY_NOVEL_PUBLISH_ENABLED==='1';
- const tomorrow=dailySchedule(env,now+86400000),completeToday=run?.day===today.day&&run.status==='complete';
+ const tomorrow=dailySchedule(env,now+86400000),completeToday=(run?.day===today.day&&run.status==='complete')||(!run&&Number(published?.total||0)>=today.count);
  const target=run?.day===today.day?run.target_chapter-run.start_chapter:today.count;
  const progress='今日已公开 '+Number(published?.total||0)+' 章'+(daily?' · 计划 '+target+' 章':' · 手动连载');
  let schedule='手动发布 · 以系统公告为准';
@@ -125,13 +145,10 @@ async function renderForumPayload(env,g,slot,posts,now,chapters){
   const latest=chapters.rows[0];
   const links=fixed.filter(([s])=>s!=='home'&&known.has(s)).map(([s,t])=>'['+t+']('+link(g,known.get(s))+')');
   const vote=posts.filter(p=>/^poll-\d+$/.test(p.slot)&&p.status==='published'&&snow(p.thread_id)).sort((a,b)=>Number(b.slot.slice(5))-Number(a.slot.slice(5)))[0];if(vote)links.push('[最新剧情投票]('+link(g,vote.thread_id)+')');
-  const source=latest?await readNovelChapter(db,g,'soyo',latest.chapter_no):null;
   const poll=latest?await publishedPoll(env,g,latest.chapter_no+1):null;
   const status=await publicSerialStatus(env,g,now,poll?.p);
   const recent=chapters.rows.map(c=>'[第 '+c.chapter_no+' 章 · '+clip(c.title,32).replace(/[\[\]]/g,'')+']('+link(g,c.thread_id)+')').join('\n');
-  // Canon and outlines may contain secret future facts. Use only a literal public prose excerpt.
-  const excerpt=source?.body?clip(source.body.replace(/\s+/g,' '),150):'尚未解锁正文。';
-  return msg('## 【系统终端 · 红小豆】\n**身为服主的我，竟然觉醒了三角洲行动系统**\n*我们永远不知道 SOYO 的系统奖励有多丰厚。*\n\n**连载档案** · 已公开 '+chapters.total+' 章\n'+(latest?'当前篇章：第 '+latest.chapter_no+' 章 · '+clip(latest.title,45):'当前篇章：序章待解锁')+'\n'+status.progress+'\n'+status.schedule+'\n'+(status.ballot?'**主线抉择** · '+status.ballot+'\n':'')+'\n**剧情回顾 · 已公开正文摘录**\n'+excerpt+'\n\n**终端入口**\n'+(links.join('　·　')||'常驻终端初始化中。')+'\n\n**近期章节**\n'+(recent||'等待首章解锁。'),[...(latest?[row(urlBtn('最新章节',link(g,latest.thread_id)))]:[]),row(btn('章节目录','catalog',2),btn('共创中心','community',1),btn('奖励图鉴','rewards'))]);
+  return msg('## 【系统终端 · 连载总目录】\n**身为服主的我，竟然觉醒了三角洲行动系统**\n*我们永远不知道 SOYO 的系统奖励有多丰厚。*\n\n**连载档案** · 已公开 '+chapters.total+' 章\n'+(latest?'最新：第 '+latest.chapter_no+' 章 · '+clip(latest.title,45):'当前篇章：等待首章解锁')+'\n\n**近期章节**\n'+(recent||'等待首章解锁。')+'\n-# 全部章节可通过下方目录查看。\n\n**追更安排**\n'+status.progress+'\n'+status.schedule+(status.ballot?'\n主线抉择 · '+status.ballot:'')+'\n\n**终端入口**\n'+(links.join('　·　')||'常驻终端初始化中。'),[...(latest?[row(urlBtn('最新章节',link(g,latest.thread_id)))]:[]),row(btn('章节目录','catalog',2),btn('共创中心','community',1),btn('奖励图鉴','rewards'))]);
  }
  if(slot==='cast')return msg('## 【系统 · 参演登记】\n群友参演登记处 · 自愿申请虚构人物卡，本人确认后才用于创作。性格、语气、身份和演绎许可仅在私密面板中填写；不要在公开评论中提供私人信息。可以随时撤回后续授权，已发布章节不自动删除。',[row(btn('申请／管理角色','card',1),btn('小说大厅','home'))]);
  if(slot==='rewards'){
