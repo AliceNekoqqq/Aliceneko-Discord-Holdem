@@ -9,7 +9,7 @@ import {applyNpc,confirmNpc,withdrawNpc,readCastSnapshot,getNpc,normalizeNpc} fr
 import {readBranchPoll,openBranchPoll,voteBranchPoll,settleBranchPoll,resolveBranchTie} from './community-novel-branches.mjs';
 import {runNovelDailyTick,dailySchedule,readDailyStatus} from './community-novel-daily.mjs';
 import {runWritingJob} from './gemini-writing-jobs.mjs';
-import {writingSkill,SOYO_WRITING_SKILL,SOYO_AUDIENCE,SOYO_IDENTITY_FACT,SOYO_SELF_INTRO,SOYO_SELF_INTRO_ID} from './community-novel-writing-skill.mjs';
+import {writingSkill,SOYO_WRITING_SKILL,SOYO_AUDIENCE,SOYO_IDENTITY_FACT,SOYO_SELF_INTRO,SOYO_SELF_INTRO_ID,obviousProseIssues} from './community-novel-writing-skill.mjs';
 import {deltaReference,DELTA_REFERENCE_VERSION,fitGameReference} from './community-novel-delta-reference.mjs';
 import {lookupDeltaForceFact,deltaForceSource,DELTA_FORCE_KB_VERSION} from './community-novel-deltaforce.mjs';
 import {renderNovelPanel as rawRenderNovelPanel,handleNovelPanelInteraction as rawHandleNovelPanelInteraction,novelPanelModalResponse,isNovelPanelInteraction,handleNovelPublicInteraction as rawHandleNovelPublicInteraction,isNovelReviewClick,respondNovelReviewClick,respondNovelReviewSlash} from './community-novel-panel.mjs';
@@ -1295,4 +1295,29 @@ test('AI pass cannot auto-approve missing or invalid tracked metadata, while leg
   assert.equal(result.status,'human_review');assert.equal(result.reason,mode==='missing'?'continuity_metadata_missing':'continuity_candidate_invalid');
   assert.equal((await listNovelChapters(db,G,'soyo')).length,0);assert.equal((await readForeshadowingLedger(db,G,'soyo')).rows.length,0);
  }
+});
+
+test('v4 novel style uses verified display names, avoids fake chat and checks immersive prose',async()=>{
+ const {db,sqlite}=await editorialSetup(),j=await queueNovelChapter(db,G,'soyo');
+ const brief=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(j.jobId).brief);
+ assert.equal(brief.writing_skill.version,'soyo-writing-v4-natural-community');
+ assert.match(brief.audience_context.boundaries,/不造网名/);assert.match(brief.requirements,/不得新造实际服务器的群友网名/);
+ for(const stage of ['planner','writer','reviewer'])assert.match(JSON.stringify(writingSkill(stage)),/假昵称|假名字|假聊天|新造群友/);
+ const plain=JSON.parse(make());plain.body='苏幽璃看了一眼聊天界面。'+plain.body;
+ assert.deepEqual(obviousProseIssues(plain.body),[]);assert.deepEqual(obviousProseIssues('他说这小说有点虚构。'),[]);
+ plain.body='发消息的是个虚构匿名群友“值班打字机”。'+plain.body;
+ assert.equal(obviousProseIssues(plain.body).length,1);
+ const raw=JSON.stringify(plain),review=JSON.parse(buildEditorialBrief(brief,raw));assert.equal(review.local_prose_warnings.length,1);assert.match(review.review_guidance,/不能判 pass/);
+});
+test('explicit meta prose cannot auto-approve even if the independent model incorrectly passes; bounded rewrite preserves original',async()=>{
+ const {db,sqlite,env}=await editorialSetup(),q=await queueNovelChapter(db,G,'soyo'),bad=JSON.parse(make());
+ bad.body='发消息的是虚构匿名群友。'+bad.body;const raw=JSON.stringify(bad);
+ complete(sqlite,q.jobId,raw);await runEditorialTick(env,G,'soyo',q.jobId);
+ const r=await readEditorialStatus(db,G,'soyo',q.jobId);complete(sqlite,r.reviewJobId,reviewPass());
+ const result=await runEditorialTick(env,G,'soyo',q.jobId);assert.equal(result.status,'revision_queued');
+ assert.equal(sqlite.prepare('SELECT draft FROM ai_writing_jobs WHERE id=?').get(q.jobId).draft,raw);
+ const next=JSON.parse(sqlite.prepare('SELECT brief FROM ai_writing_jobs WHERE id=?').get(result.jobId).brief);assert.match(next.editorial_revision.issues[0],/取消假群友网名/);
+ complete(sqlite,result.jobId,raw);await runEditorialTick(env,G,'soyo',result.jobId);
+ const r2=await readEditorialStatus(db,G,'soyo',result.jobId);complete(sqlite,r2.reviewJobId,reviewPass());
+ assert.equal((await runEditorialTick(env,G,'soyo',result.jobId)).reason,'revision_limit');assert.equal((await listNovelChapters(db,G,'soyo')).length,0);
 });
