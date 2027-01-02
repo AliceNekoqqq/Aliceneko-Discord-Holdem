@@ -51,7 +51,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes fonts-noto-cjk
-          python -m pip install --disable-pip-version-check Pillow PyMuPDF fonttools
+           # Pin the previously verified renderer to preserve deterministic legacy PNG fixtures.
+          python -m pip install --disable-pip-version-check Pillow==13.0.0 PyMuPDF fonttools
           noto_font_path="$(fc-match -f '%{file}' 'Noto Sans CJK SC')"
           test -n "$noto_font_path"
           python scripts/build-card-glyphs.py --cjk-font "$noto_font_path"

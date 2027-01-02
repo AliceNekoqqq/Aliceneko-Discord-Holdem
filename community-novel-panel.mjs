@@ -10,6 +10,7 @@ import {readDailyStatus} from './community-novel-daily.mjs';
 import {readNovelNextLink} from './community-novel-next-link.mjs';
 import {readForumProgress,retiredLegacyPoll,setManagedForum,runManagedForumTick,verifiedPublicSlot,resetManagedForumRejected} from './community-novel-managed-forum.mjs';
 import {styleNovelSurface} from './community-novel-appearance.mjs';
+import {readEditorialStatus,canRetryReasoningOnlyReview,retryReasoningOnlyReview} from './community-novel-editorial.mjs';
 import {readManualRun} from './community-novel-manual-state.mjs';
 import {manualStartSnapshot,startManualEditor,readManualEditorStatus,formatManualEditorStatus} from './community-novel-manual-editor.mjs';
 import {writerDiagnosticConfig,runWriterDiagnostic,formatWriterDiagnostic,parseProbeRole,probeRoleLabels} from './community-novel-writer-diagnostics.mjs';
@@ -42,7 +43,7 @@ function parse(i){
 }
 export function isNovelReviewClick(i){return i.type===3&&parse(i)?.action==='draft';}
 export function isNovelPanelInteraction(i){return [3,5].includes(i.type)&&typeof i.data?.custom_id==='string'&&i.data.custom_id.startsWith(P);}
-const editorActions=new Set([...continuityActions,'manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','publish_floors','publish_floors_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
+const editorActions=new Set([...continuityActions,'manual_editor','manual_editor_yes','manual_status','approve_override_yes','writer_diag','writer_models','writer_generate','writer_generate_yes','editor','status','outline','draft','recover','review_retry','review_retry_yes','approve','approve_yes','reject','reject_yes','create','generate','generate_yes','settle','settle_yes','branch_open','branch_close','branch_close_yes','tie','publish_list','publish','publish_yes','publish_floors','publish_floors_yes','retry','retry_yes','forum_admin','forum_logs','forum_start','forum_start_yes','forum_pause','forum_pause_yes','forum_refresh','forum_retry','forum_retry_yes']);
 function authorized(env,i,action){
  if(!snow(uid(i))||!snow(i.guild_id))return false;
  if(action==='reader_page')return env.COMMUNITY_NOVEL_ENABLED==='1'&&i.guild_id===env.COMMUNITY_NOVEL_TEST_GUILD_ID&&!i.member?.user?.bot;
@@ -303,12 +304,19 @@ async function renderPanel(env,i,action='home',arg='0'){
   if(m)components.push(pager(i,action,Number(m[1]),Number(m[2])));
   if(review){
    const j=review.job,ref=j?await draftRef(j.jobId):null;
-   if(j?.status==='draft'&&r.data.content.includes(j.jobId))components.push(row(button(i,'批准当前稿件','approve',ref,3,!review.valid),button(i,'退回','reject',ref,4)));
+   if(j?.status==='draft'&&r.data.content.includes(j.jobId))components.push(row(button(i,'批准当前稿件','approve',ref,3,!review.valid),...(review.retryReviewId&&env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED==='1'?[button(i,'仅重试 AI 审稿','review_retry',await draftRef(j.jobId+'\0'+review.retryReviewId),1)]:[]),button(i,'退回','reject',ref,4)));
    else if(j?.status==='needs_revision')components.push(row(button(i,'恢复完整稿','recover',ref,1,!review.valid),button(i,'退回截断稿','reject',ref,4)));
    else if(j&&['blocked','unknown'].includes(j.status))components.push(row(button(i,'退回失败任务','reject',ref,4)));
   }
   components.push(row(button(i,'刷新',action,page),...(review?.job?.manualPhase?[button(i,'完整写稿进度','manual_status')]:[]),button(i,'返回控制台','editor')));
   return base(r.data.content,components);
+ }
+ if(action==='review_retry'||action==='review_retry_yes'){
+  const j=await readNovelDraft(db,g,n),old=j?await readEditorialStatus(db,g,n,j.jobId):null;
+  if(j?.status!=='draft'||await readManualRun(db,g,n,j.jobId)||!canRetryReasoningOnlyReview(old)||arg!==await draftRef(j.jobId+'\0'+old.reviewJobId))return base('审稿任务已变化或不允许重试，请刷新。',[back(i,'draft')]);
+  if(action==='review_retry')return confirm(i,'前次模型返回了思考内容，但没有给出有效审稿报告。确认仅对同一原稿额外请求一次独立 AI 审稿？不会重写正文；风险仍需人工批准，未知结果不会重试。','review_retry_yes',arg,'draft');
+  const ok=await retryReasoningOnlyReview(env,g,n,j.jobId,old.reviewJobId);
+  return base(ok?'同一原稿的补审已排队，正文保留。稍后刷新审稿；不会重复请求。':'补审未排队，任务或授权已变化，请刷新。',[back(i,'draft')]);
  }
  if(action==='recover'){
   const j=await resolveDraftRef(db,g,n,arg);const ok=j?await recoverCompleteNovelDraft(db,g,n,j.jobId):false;

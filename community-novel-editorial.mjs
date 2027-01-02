@@ -47,6 +47,25 @@ export async function readEditorialStatus(db,g,n,source){
  let report=null;if(row.status==='draft'){try{report=parseEditorialReview(row.draft);}catch{}}
  return {reviewJobId:row.review_job_id,revisionJobId:row.revision_job_id,status:row.status,report,error:row.error};
 }
+// A single explicitly confirmed retry is permitted only for an unambiguous,
+ // reasoning-only response. The original source and failed API job stay intact.
+export const canRetryReasoningOnlyReview=r=>r?.status==='blocked'&&r.error==='invalid_response_reasoning_only'&&/^novel-review-[0-9a-f-]{36}$/i.test(r.reviewJobId||'')&&!r.revisionJobId;
+export async function retryReasoningOnlyReview(env,g,n,source,expectedReview){
+ if(env.COMMUNITY_NOVEL_ENABLED!=='1'||env.COMMUNITY_NOVEL_AUTO_REVIEW_ENABLED!=='1'||g!==env.COMMUNITY_NOVEL_TEST_GUILD_ID||n!=='soyo'||!env.CHAT_DB)return false;
+ const db=env.CHAT_DB,w=await readNovelWork(db,g,n);if(!w||w.pending_job!==source||await readManualRun(db,g,n,source))return false;
+ const old=await readEditorialStatus(db,g,n,source);
+ if(!canRetryReasoningOnlyReview(old)||old.reviewJobId!==expectedReview||!await isCastJobCurrent(db,g,n,source)||!await isCastJobCurrent(db,g,n,expectedReview))return false;
+ const j=await db.prepare("SELECT id,brief,status,draft FROM ai_writing_jobs WHERE id=?").bind(source).first();
+ if(j?.status!=='draft')return false;
+ let brief,p,payload;try{brief=JSON.parse(j.brief);p=parseChapter(j.draft,{continuity:brief.continuity?.schema_version===1,excluded:brief.excluded_aliases||[]});if(p.chapter!==w.chapter_no+1||brief.target!==p.chapter)return false;const retry=JSON.parse(buildEditorialBrief(brief,j.draft));retry.requirements+=' 此次为前次未产出最终文本后的补审。请预留输出完整 JSON 的空间，最终回答只给有效 JSON，切勿只返回思考过程。';payload=JSON.stringify(retry);if(payload.length>REVIEW_BRIEF_CHARS)return false;}catch{return false;}
+ const next='novel-review-retry-'+expectedReview.slice('novel-review-'.length),now=Date.now();
+ const result=await db.batch([
+  db.prepare("UPDATE community_novel_reviews SET review_job_id=? WHERE guild_id=? AND novel_id=? AND chapter_no=? AND source_job_id=? AND review_job_id=? AND revision_job_id IS NULL AND EXISTS(SELECT 1 FROM community_novels WHERE guild_id=? AND id=? AND chapter_no=? AND pending_job=?) AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status='draft' AND draft=?) AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=? AND status='blocked' AND error='invalid_response_reasoning_only' AND COALESCE(draft,'')='') AND (SELECT COUNT(*) FROM community_novel_cast_jobs c WHERE c.job_id IN (?,?) AND c.guild_id=? AND c.novel_id=? AND c.version=COALESCE((SELECT version FROM community_novel_cast_versions WHERE guild_id=? AND novel_id=?),0))=2").bind(next,g,n,p.chapter,source,expectedReview,g,n,w.chapter_no,source,source,j.draft,expectedReview,source,expectedReview,g,n,g,n),
+  db.prepare("INSERT INTO ai_writing_jobs(id,brief,status,created_at,updated_at) SELECT ?,?,'queued',?,? WHERE EXISTS(SELECT 1 FROM community_novel_reviews WHERE guild_id=? AND novel_id=? AND source_job_id=? AND review_job_id=?) ON CONFLICT(id) DO NOTHING").bind(next,payload,now,now,g,n,source,next),
+  db.prepare("INSERT INTO community_novel_cast_jobs(job_id,guild_id,novel_id,version) SELECT ?,guild_id,novel_id,version FROM community_novel_cast_jobs WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_writing_jobs WHERE id=?) ON CONFLICT(job_id) DO NOTHING").bind(next,source,next)
+ ]);
+ return result[0].meta?.changes===1;
+}
 // A complete length-marked report can enter the existing editorial decision stage next tick.
 async function recoverReview(db,g,n,w,j,reviewId){
  const r=await db.prepare("SELECT id,status,draft,error FROM ai_writing_jobs WHERE id=?").bind(reviewId).first();
