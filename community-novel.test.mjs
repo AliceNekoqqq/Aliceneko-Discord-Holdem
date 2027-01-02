@@ -1653,6 +1653,32 @@ test('mobile layout upgrades existing compact chapter in place: preview and ball
  assert.match((await handleNovelBranchButton(voteEnv,{...i,message:{id:F}})).data.content,/原始帖子/);
  assert.deepEqual((await readBranchPoll(f.db,G,'soyo',2)).counts,[0,1,0]);
  await runNovelNextLinkTick(f.env,{now:6000,fetcher});assert.deepEqual(patches,[N1,M]);
+ // A settled ballot must update this exact footer even without a published next chapter.
+ const closed=await settleBranchPoll(f.db,G,'soyo',2,7000,0);assert.equal(closed.status,'settled');
+ await runNovelNextLinkTick(f.env,{now:8000,fetcher});
+ assert.deepEqual(patches,[N1,M,N1]);
+ assert.equal(records.get(N1).content,footerContent(chapter,options,nextChapterText(G,null),{closed:true}));
+ assert.deepEqual(records.get(N1).components,[]);
+ assert.equal((await readNovelNextLink(f.db,G,'soyo',1)).linked_thread_id,null);
+ await runNovelNextLinkTick(f.env,{now:9000,fetcher});assert.deepEqual(patches,[N1,M,N1]);
+});
+
+test('footer waits for a real open ballot, closes on a tie, and later links the published chapter without new old-thread replies',async()=>{
+ const f=await nextLinkFixture(),chapter=await readNovelChapter(f.db,G,'soyo',1),options=await readNovelBranchOptions(f.db,G,'soyo',1),mock=navMock();
+ mock.records.set(M,{id:M,channel_id:T,author:{bot:true},content:chapterStarterContent(chapter,true),components:[],embeds:[{description:chapter.body}]});
+ await runNovelNextLinkTick(f.env,{now:1000,fetcher:mock.fetcher});
+ assert.match(mock.records.get(N1).content,/尚未开放/);assert.deepEqual(mock.records.get(N1).components,[]);
+ await openBranchPoll(f.db,G,'soyo',1,2000);
+ await runNovelNextLinkTick(f.env,{now:3000,fetcher:mock.fetcher});assert.equal(mock.posts,1);assert.deepEqual(mock.records.get(N1).components,chapterVoteControls(1,options));
+ await voteBranchPoll(f.db,G,'soyo',2,T,1);await voteBranchPoll(f.db,G,'soyo',2,M,2);
+ assert.equal((await settleBranchPoll(f.db,G,'soyo',2,4000,0)).status,'tie');
+ await runNovelNextLinkTick(f.env,{now:5000,fetcher:mock.fetcher});assert.equal(mock.posts,1);assert.deepEqual(mock.records.get(N1).components,[]);assert.match(mock.records.get(N1).content,/本轮已结束/);
+ assert.equal((await readNovelNextLink(f.db,G,'soyo',1)).linked_thread_id,null);
+ // Resolve the tie explicitly within the fake database, then publish the second chapter.
+ await resolveBranchTie(f.db,G,'soyo',2,1);
+ await approveSecond(f);
+ await runNovelNextLinkTick(f.env,{now:6000,fetcher:mock.fetcher});assert.equal(mock.posts,2);assert.ok(mock.records.get(N1).content.endsWith(nextChapterText(G,T2)));assert.deepEqual(mock.records.get(N1).components,[]);
+ const count=mock.patches;await runNovelNextLinkTick(f.env,{now:7000,fetcher:mock.fetcher});assert.equal(mock.patches,count);
 });
 
 test('real-D1-shaped batch rejects application wrappers; enabled pinned catalog refreshes published chapter in-place',async()=>{
