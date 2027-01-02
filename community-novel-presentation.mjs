@@ -12,9 +12,9 @@ export function starterHasVote(starter,number){
  const allowed=new Set([1,2,3].map(i=>'novel-branch:'+(number+1)+':'+i));
  return typeof starter?.content==='string'&&(starter.content.includes(voteMarker)||starter.components?.some(row=>row.components?.some(c=>allowed.has(c.custom_id))));
 }
-export function footerContent(chapter,options,navigation,{closed=false}={}){
+export function footerContent(chapter,options,navigation,{closed=false,unopened=false}={}){
  const quote=String(chapter.preview||'').trim().split(/\r?\n/).map(line=>'> '+line).join('\n');
- return '## 下一章预告\n'+quote+(options.length===3?'\n\n**'+(closed?'共创记录 · 本轮已结束':'共创投票 · 选一个剧情方向')+'**\n'+options.map((x,i)=>'**'+['A','B','C'][i]+'** · '+x).join('\n\n')+(closed?'':'\n-# 投票开放期间可修改选择。'):'')+'\n\n'+navigation;
+ return '## 下一章预告\n'+quote+(options.length===3?'\n\n**'+(closed?'共创记录 · 本轮已结束':unopened?'共创投票 · 尚未开放':'共创投票 · 选一个剧情方向')+'**\n'+options.map((x,i)=>'**'+['A','B','C'][i]+'** · '+x).join('\n\n')+(closed||unopened?'':'\n-# 投票开放期间可修改选择。'):'')+'\n\n'+navigation;
 }
 export function starterCanClean(starter,chapter,floors){
  if(!starter||typeof starter.content!=='string')return false;
